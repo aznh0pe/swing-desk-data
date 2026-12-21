@@ -53,7 +53,8 @@ def final_missing(now_et: dt.datetime, meta: dict | None) -> bool:
     w = window(now_et)
     if not w or not meta or not (w[1] <= now_et < w[1] + dt.timedelta(hours=FINAL_WAIT_H)):
         return False
-    return str(meta.get("daily_final_for") or "") < str(now_et.date())
+    today = str(now_et.date())        # the four-session summary runs in the pass after the final bars: wait for it too
+    return str(meta.get("daily_final_for") or "") < today or str(meta.get("sessions_for") or "") < today
 
 
 WATCH_HOURS = 18   # stay alive (asleep, fetching nothing) when the next refresh window starts within this many hours
