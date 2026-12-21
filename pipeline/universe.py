@@ -143,6 +143,21 @@ def _fetch(url, timeout=60, headers=None):
         return r.read().decode("utf-8", "replace")
 
 
+def _fetch_retry(url, headers=None, timeouts=(60, 120, 180), wait=20, fetch=None, sleep=None):
+    """Dec 20, 2026: the screener's read timed out on three days running with a single 60 s try, so the wider list
+    was not refreshed. Up to three tries, each allowed longer, 20 s apart; the last error is raised."""
+    import time
+    fetch, sleep, err = fetch or _fetch, sleep or time.sleep, None
+    for i, t in enumerate(timeouts):
+        try:
+            return fetch(url, timeout=t, headers=headers)
+        except Exception as e:  # noqa: BLE001
+            err = e
+            if i < len(timeouts) - 1:
+                sleep(wait)
+    raise err
+
+
 def _num(x):
     try:
         return float(str(x).replace("$", "").replace(",", "").replace("%", "").strip())
@@ -158,7 +173,7 @@ def screener_rows() -> list[dict]:
     """Every US-listed stock from Nasdaq's screener: symbol, name, last sale, volume, market cap, sector."""
     hdr = {"User-Agent": UA, "Accept": "application/json, text/plain, */*",
            "Origin": "https://www.nasdaq.com", "Referer": "https://www.nasdaq.com/"}
-    js = json.loads(_fetch(NASDAQ_SCREENER, timeout=60, headers=hdr))
+    js = json.loads(_fetch_retry(NASDAQ_SCREENER, headers=hdr))
     data = (js or {}).get("data") or {}
     rows = data.get("rows") or (data.get("table") or {}).get("rows") or []
     out = []
