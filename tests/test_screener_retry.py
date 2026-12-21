@@ -18,7 +18,7 @@ def test_the_screener_is_retried_with_longer_timeouts():
         return "ok"
 
     assert U._fetch_retry("u", fetch=fetch, sleep=naps.append) == "ok"
-    assert calls == [60, 120, 180] and naps == [20, 20]
+    assert calls == [45, 60, 60] and naps == [10, 10]
 
 
 def test_the_last_error_is_raised_when_every_try_fails():

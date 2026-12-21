@@ -552,8 +552,13 @@ def mode_sessions(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt.
     if len(snap_night) and not (rows["session"] == "night").any():
         rows = pd.concat([rows, snap_night], ignore_index=True)
     months = write_sessions(out, rows)
-    last = rows["date"].max().date()
-    recent = rows[rows["date"] == rows["date"].max()]
+    # Dec 21, 2026: a run at 11:33 PM ET on Thursday Dec 17 already held Friday's night quotes, so it marked Friday as
+    # done and Friday's pre-market, regular and after-hours bars were never fetched. Only a day with regular-session
+    # bars counts as done.
+    reg = rows[rows["session"] == "regular"]
+    done_rows = reg if len(reg) else rows
+    last = done_rows["date"].max().date()
+    recent = rows[rows["date"] == done_rows["date"].max()]
     night = rows[rows["session"] == "night"]
     meta.update({"sessions_asof": now_et.isoformat(timespec="minutes"), "sessions_for": str(last),
                  "sessions_months": months, "sessions_backfilled": bool(backfill) or meta.get("sessions_backfilled", False),
@@ -1129,20 +1134,27 @@ def mode_premarket(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt
 
 
 def _nasdaq_day(day: dt.date) -> list[dict]:
-    url = f"https://api.nasdaq.com/api/calendar/earnings?date={day.isoformat()}"
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json, text/plain, */*",
-                                               "Origin": "https://www.nasdaq.com", "Referer": "https://www.nasdaq.com/"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        js = json.loads(r.read().decode())
+    # Dec 21, 2026: a plain Python request timed out for days while the browser-like one (night quotes) was answered
+    r = nasdaq_get(f"https://api.nasdaq.com/api/calendar/earnings?date={day.isoformat()}")
+    if r.status_code != 200:
+        raise RuntimeError(f"Nasdaq earnings HTTP {r.status_code}")
+    js = r.json()
     return ((js or {}).get("data") or {}).get("rows") or []
 
 
+EARNINGS_GIVE_UP = 2     # Nasdaq days in a row without an answer: stop asking it and use Yahoo
+
+
 def mode_earnings(out: pathlib.Path, stocks: list[str], meta: dict, now_et: dt.datetime):
+    """Dec 21, 2026: Nasdaq answered none of 24 days, each tried three times for 30 s, so this step ran from 4:11 to
+    4:57 PM ET, past the end of the refresh window, and the day's final bars were never fetched. Now it stops asking
+    after EARNINGS_GIVE_UP days in a row without an answer, and it runs only once the final bars are in (plan_auto)."""
     log("earnings calendar")
+    silent = 0
     res: dict[str, dict] = {}
     day, days, hits = now_et.date() - dt.timedelta(days=7), 0, 0
     want = set(stocks)
-    while days < 32:
+    while days < 32 and silent < EARNINGS_GIVE_UP:
         if day.weekday() < 5:
             for attempt in range(3):
                 try:
@@ -1158,16 +1170,18 @@ def mode_earnings(out: pathlib.Path, stocks: list[str], meta: dict, now_et: dt.d
                                 ent.setdefault("when", when)
                             else:
                                 ent["last"] = day.isoformat()
+                    silent = 0
                     break
                 except Exception as e:
                     if attempt == 2:
+                        silent += 1
                         errors.append(f"nasdaq earnings {day}: {e!r}"[:160])
                     time.sleep(3 * (attempt + 1))
             time.sleep(0.6)
         day += dt.timedelta(days=1)
         days += 1
     source = "nasdaq"
-    if hits < 40:  # Nasdaq blocked or broken: fall back to Yahoo per ticker
+    if hits < 40 or silent >= EARNINGS_GIVE_UP:  # Nasdaq blocked or broken: fall back to Yahoo per ticker
         source = "yahoo"
         import yfinance as yf
 
@@ -1235,7 +1249,8 @@ def plan_auto(now_et: dt.datetime, meta: dict, out: pathlib.Path) -> list[str]:
         modes.append("intraday")
     if trading and t >= dt.time(close_t.hour, 10) and meta.get("daily_final_for") != str(d):
         modes.append("daily")
-    if meta.get("earnings_asof", "")[:10] != str(d) and t >= dt.time(16, 10):
+    if meta.get("earnings_asof", "")[:10] != str(d) and t >= dt.time(16, 10) \
+            and (not trading or meta.get("daily_final_for") == str(d)):      # the day's final bars come first
         modes.append("earnings")
     if not trading and meta.get("daily_last_date") and cal:
         exp = cal.prev_trading_day(d)

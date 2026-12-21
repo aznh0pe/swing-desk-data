@@ -11,6 +11,7 @@ every 10 minutes instead of waiting for GitHub's schedule.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import pathlib
 import os
 import sys
@@ -41,6 +42,18 @@ def window(now_et: dt.datetime) -> tuple[dt.datetime, dt.datetime] | None:
 def keep_running(now_et: dt.datetime) -> bool:
     w = window(now_et)
     return bool(w and w[0] <= now_et < w[1])
+
+
+FINAL_WAIT_H = 4   # hours after the window's end that the loop still refreshes while the day's final bars are missing
+
+
+def final_missing(now_et: dt.datetime, meta: dict | None) -> bool:
+    """Dec 21, 2026: a slow source held one pass from 4:11 to 4:57 PM ET, the window closed meanwhile and the day's
+    final bars were never fetched. After the window the loop now goes on until they are in (FINAL_WAIT_H at most)."""
+    w = window(now_et)
+    if not w or not meta or not (w[1] <= now_et < w[1] + dt.timedelta(hours=FINAL_WAIT_H)):
+        return False
+    return str(meta.get("daily_final_for") or "") < str(now_et.date())
 
 
 WATCH_HOURS = 18   # stay alive (asleep, fetching nothing) when the next refresh window starts within this many hours
@@ -91,6 +104,10 @@ if __name__ == "__main__":
         on = in_night_session(now)
         print(f"{now:%Y-%m-%d %H:%M} ET: night session {'on' if on else 'off'}")
         sys.exit(0 if on else 1)
-    st = "on" if os.environ.get("KEEPER_FORCE") == "1" else state(now)   # KEEPER_FORCE: the hand-over test only
+    try:
+        meta = json.loads((pathlib.Path("out") / "meta.json").read_text())
+    except Exception:
+        meta = None
+    st = "on" if os.environ.get("KEEPER_FORCE") == "1" or final_missing(now, meta) else state(now)   # KEEPER_FORCE: the hand-over test only
     print(f"{now:%Y-%m-%d %H:%M} ET: refresh loop {st}")
     sys.exit({"on": 0, "off": 1, "wait": 2}[st])   # exit 0 = refresh, 2 = stay alive and sleep, 1 = stop

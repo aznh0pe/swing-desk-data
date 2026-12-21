@@ -143,11 +143,22 @@ def _fetch(url, timeout=60, headers=None):
         return r.read().decode("utf-8", "replace")
 
 
-def _fetch_retry(url, headers=None, timeouts=(60, 120, 180), wait=20, fetch=None, sleep=None):
+def _fetch_browser(url, timeout=60, headers=None):
+    """A browser-like request (curl_cffi comes with yfinance). Dec 21, 2026: Nasdaq left plain Python requests
+    unanswered for days (screener and earnings) while it answered this kind for the night quotes."""
+    from curl_cffi import requests as creq
+    hdr = {k: v for k, v in (headers or {}).items() if k.lower() != "user-agent"}
+    r = creq.get(url, headers=hdr, impersonate="chrome", timeout=timeout)
+    if r.status_code != 200:
+        raise RuntimeError(f"HTTP {r.status_code}")
+    return r.text
+
+
+def _fetch_retry(url, headers=None, timeouts=(45, 60, 60), wait=10, fetch=None, sleep=None):
     """Dec 20, 2026: the screener's read timed out on three days running with a single 60 s try, so the wider list
-    was not refreshed. Up to three tries, each allowed longer, 20 s apart; the last error is raised."""
+    was not refreshed. Up to three tries, 10 s apart; the last error is raised. (Longer waits did not help on Dec 21.)"""
     import time
-    fetch, sleep, err = fetch or _fetch, sleep or time.sleep, None
+    fetch, sleep, err = fetch or _fetch_browser, sleep or time.sleep, None
     for i, t in enumerate(timeouts):
         try:
             return fetch(url, timeout=t, headers=headers)
