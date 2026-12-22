@@ -942,31 +942,25 @@ def mode_night(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt.dat
 # ----------------------------------------------------------------------------- extended-hours volume
 # Dec 13, 2026 (the owner, Dec 12: confirm that most volume stays in regular hours as the 23/5 study goes on). The
 # price feed has no extended-hours volume (Yahoo's pre-market bars report 0 and its after-hours figure is the closing
-# auction, see engine/sessions.py market). Nasdaq's extended-trading page does publish it per ticker, any listing
-# exchange: "Pre-Market Share Volume" and "After-Hours Volume" (probed Dec 13 from the workflow: AAPL 417,841 and
-# 6,267,416 for Fri Dec 11; one large stock 4,329 and 933,783). What it is and is not:
-#   - the after-hours total includes the 4 PM closing auction and closing-price prints (that stock's largest after-hours
-#     trades on Dec 11 were 387,433 shares at 4:00:19 PM and 226,840 at 5:20:52 PM, both at the closing price), and its
-#     trade table gives only the last 100 trades of a half-hour, so the auction cannot be taken out: after-hours
-#     volume is an upper bound, and the regular-hours share worked out from it a lower bound;
-#   - no row at all (infoTable rows null, as for SPY after hours) means not published, never 0;
-#   - there is no night-session volume anywhere in it.
-# The page keeps a trade date's two sessions until the next trading day's pre-market starts, so the core list is read
-# once per trade date, between 8:05 PM ET (after-hours over) and 3:55 AM ET of the next trading day (weekends too).
-NASDAQ_EXT = "https://api.nasdaq.com/api/quote/{sym}/extended-trading"
+# auction, see engine/sessions.py market).
+#
+# Dec 22, 2026: the first source, Nasdaq's website, refused the nightly request from Dec 17 on. The desk does not work
+# around a refusal, so that request is gone. The reading now comes from a source that gives the desk a key
+# (pipeline/vendors.py): Alpaca's consolidated-tape bars for the whole original list, and Massive's bars for the night
+# session on a short list. With no key the reading has no source: nothing is asked and the pass says so in
+# extvol_last, which the desk shows as "paused". The after-hours figure still includes the closing auction's prints.
 EXTVOL_DIR = "extvol"
-EXTVOL_COLS = ["date", "ticker", "pre_volume", "post_volume"]
-EXTVOL_WORKERS = 4
-EXTVOL_BUDGET_S = 480          # a night snapshot must stay inside its half hour
-EXTVOL_FAIL_STOP = 30          # this many tickers unanswered in a row: the site is refusing, stop asking
-EXTVOL_MIN_ANSWERED = 0.6      # below this share of the list the trade date is asked again on the next pass
+EXTVOL_COLS = ["date", "ticker", "pre_volume", "post_volume", "night_volume"]
+EXTVOL_MIN_ANSWERED = 0.6      # below this share of the tickers asked the trade date is asked again on the next pass
 EXTVOL_MAX_TRIES = 3
 EXTVOL_KEEP_FILES = 8
+EXTVOL_NIGHT_LIST = 30         # tickers asked from Massive's free plan (5 calls a minute: about six minutes)
+EXTVOL_SETTLE_MIN = 16         # minutes after the last session before a delayed plan can answer for it
 
 
 def extvol_day(now_et: dt.datetime) -> dt.date | None:
-    """The trade date whose pre-market and after-hours totals Nasdaq's page holds now, or None while a trading day
-    is still writing them (3:55 AM to 8:05 PM ET)."""
+    """The finished trade date whose extended-hours totals can be read now, or None while a trading day is still
+    writing them (3:55 AM to 8:05 PM ET)."""
     d, mins = now_et.date(), now_et.hour * 60 + now_et.minute
     if _trading(d):
         if mins >= 20 * 60 + 5:
@@ -981,99 +975,97 @@ def extvol_day(now_et: dt.datetime) -> dt.date | None:
     return None
 
 
-def _shares(x) -> int | None:
-    try:
-        v = float(str(x).replace(",", "").strip())
-        return int(round(v)) if v >= 0 else None
-    except Exception:
-        return None
-
-
-def extvol_of(js: dict | None) -> int | None:
-    """One extended-trading reply -> the session's share volume, or None when the page publishes none."""
-    rows = ((((js or {}).get("data") or {}).get("infoTable") or {}).get("rows")) or []
-    return _shares(rows[0].get("volume")) if rows and isinstance(rows[0], dict) else None
-
-
-def extvol_one(ticker: str, kind: str | None, get=None) -> dict:
-    """{"ticker", "pre_volume", "post_volume", "ok"}: ok when both calls answered (a session with no published
-    volume is None and still ok)."""
-    get = get or nasdaq_get
-    out = {"ticker": ticker, "pre_volume": None, "post_volume": None, "ok": True}
-    sym = str(ticker).replace("-", ".").upper()
-    for mt in ("pre", "post"):
-        try:
-            r = get(NASDAQ_EXT.format(sym=sym), params={"assetclass": "etf" if str(kind or "").startswith("etf") else "stocks",
-                                                        "markettype": mt})
-            if r.status_code != 200:
-                out["ok"] = False
-                continue
-            out[f"{mt}_volume"] = extvol_of(r.json())
-        except Exception:
-            out["ok"] = False
-    return out
+def extvol_has_source(env=None) -> bool:
+    import vendors as V
+    return bool(V.alpaca_keys(env) or V.massive_key(env))
 
 
 def merge_extvol(old: pd.DataFrame | None, new: pd.DataFrame, day) -> pd.DataFrame:
-    """A month's rows with the trade date's rows replaced by the new ones."""
+    """A month's rows with the trade date's rows replaced by the new ones (an older file has no night column)."""
     old = old if old is not None else pd.DataFrame(columns=EXTVOL_COLS)
+    old, new = old.reindex(columns=EXTVOL_COLS), new.reindex(columns=EXTVOL_COLS)
     keep = old[old["date"].astype(str) != str(day)]
     out = pd.concat([keep, new], ignore_index=True) if len(keep) else new.copy()
     return out[EXTVOL_COLS].sort_values(["date", "ticker"]).reset_index(drop=True)
 
 
-def mode_extvol(out: pathlib.Path, items: list[dict], meta: dict, now_et: dt.datetime, get=None, day=None) -> bool:
-    """Read the core list's pre-market and after-hours share volume for the trade date Nasdaq holds, once per date.
-    Returns whether anything was fetched."""
+def mode_extvol(out: pathlib.Path, items: list[dict], meta: dict, now_et: dt.datetime, get=None, day=None, env=None,
+                sleep=None) -> bool:
+    """Read the original list's pre-market, after-hours and night share volume for the finished trade date, once per
+    date, from the sources the desk has a key for. Returns whether anything was asked."""
+    import vendors as V
     td = day or extvol_day(now_et)
     if td is None or meta.get("extvol_for") == str(td):
+        return False
+    core = [i["ticker"] for i in items if i.get("tier", "core") == "core" and i.get("type") != "index"]
+    akeys, mkey = V.alpaca_keys(env), V.massive_key(env)
+    stamp = {"for": str(td), "at_et": now_et.isoformat(timespec="minutes"), "list": len(core)}
+    if not akeys and not mkey:
+        last = meta.get("extvol_last") or {}
+        if last.get("stopped") == "no source" and last.get("for") == str(td):
+            return False                       # already noted for this trade date: the meta file is left alone
+        meta["extvol_last"] = {**stamp, "asked": 0, "answered": 0, "failed": 0, "stopped": "no source", "sources": [],
+                               "note": "no key for a source that allows this reading (ALPACA_KEY_ID and ALPACA_SECRET_KEY, or "
+                                       "MASSIVE_API_KEY, as repository secrets); Nasdaq's website is no longer asked"}
         return False
     tries = meta.get("extvol_tries") or {}
     if int(tries.get(str(td), 0)) >= EXTVOL_MAX_TRIES:
         return False
-    core = [(i["ticker"], i.get("type")) for i in items if i.get("tier", "core") == "core" and i.get("type") != "index"]
-    t0, rows, failed, streak, stopped = time.time(), [], [], 0, None
-    with cf.ThreadPoolExecutor(EXTVOL_WORKERS) as ex:
-        for i in range(0, len(core), EXTVOL_WORKERS * 5):
-            if time.time() - t0 > EXTVOL_BUDGET_S:
-                stopped = "time"
-                break
-            if streak >= EXTVOL_FAIL_STOP:
-                stopped = "refused"
-                break
-            for r in ex.map(lambda tk: extvol_one(tk[0], tk[1], get), core[i:i + EXTVOL_WORKERS * 5]):
-                if r["ok"]:
-                    rows.append(r)
-                    streak = 0
-                else:
-                    failed.append(r["ticker"])
-                    streak += 1
-    asked = len(rows) + len(failed)
+    close = _close_time(td)
+    win = V.session_windows(td, close)
+    if day is None and now_et < win["post"][1] + dt.timedelta(minutes=EXTVOL_SETTLE_MIN):
+        return False                           # after hours just ended: a delayed plan answers a little later
+    t0, vols, why, sources, missed, asked = time.time(), {}, {}, [], 0, 0
+    if akeys:
+        sources.append("alpaca")
+        asked = len(core)
+        for tk, bars in V.alpaca_bars(core, win["night"][0], win["post"][1], akeys, get=get, why=why).items():
+            vols[tk] = V.session_volumes(bars, td, close)
+    tape_has_night = any(v["bars"]["night"] for v in vols.values())     # does the first source carry the night session?
+    for v in vols.values():
+        v["night_known"] = tape_has_night
+    if mkey and not tape_has_night:            # the night session from Massive, for a short list
+        first = [t for t in NIGHT_PROBE if t in core]
+        need = (first + [t for t in core if t not in first])[:EXTVOL_NIGHT_LIST]
+        sources.append("massive")
+        got, missed = V.massive_sessions(need, td, mkey, close, get=get, sleep=sleep)
+        asked = asked or len(need)
+        for tk, sv in got.items():
+            if tk in vols:
+                vols[tk]["night"] = sv["night"] if sv["night"] is not None else (0 if sv["bars"]["regular"] else None)
+                vols[tk]["night_known"] = True
+            else:
+                vols[tk] = {**sv, "night_known": True}
+    rows = []
+    for tk, v in sorted(vols.items()):
+        traded = bool(v["bars"]["regular"])                      # it has a regular session: no bar outside it means 0 shares
+        z = lambda x: x if x is not None else (0 if traded else None)   # noqa: E731
+        rows.append({"date": str(td), "ticker": tk, "pre_volume": z(v.get("pre")), "post_volume": z(v.get("post")),
+                     "night_volume": z(v.get("night")) if v.get("night_known") else None})
     tries = {k: v for k, v in tries.items() if k >= str(td - dt.timedelta(days=7))}
     tries[str(td)] = int(tries.get(str(td), 0)) + 1
     meta.update({"extvol_tries": tries, "extvol_last": {
-        "for": str(td), "at_et": now_et.isoformat(timespec="minutes"), "list": len(core), "asked": asked,
-        "answered": len(rows), "failed": len(failed), "failed_tickers": failed[:20], "stopped": stopped,
-        "with_pre": sum(r["pre_volume"] is not None for r in rows), "with_post": sum(r["post_volume"] is not None for r in rows),
-        "seconds": round(time.time() - t0)}})
+        **stamp, "asked": asked, "answered": len(rows), "failed": max(0, asked - len(rows)), "sources": sources,
+        "stopped": None if rows else "not answered", "why": dict(sorted(why.items(), key=lambda kv: -kv[1])[:3]),
+        "massive_missed": missed, "with_pre": sum(r["pre_volume"] is not None for r in rows),
+        "with_post": sum(r["post_volume"] is not None for r in rows),
+        "with_night": sum(r["night_volume"] is not None for r in rows), "seconds": round(time.time() - t0)}})
     if rows:
-        new = pd.DataFrame([{"date": str(td), "ticker": r["ticker"], "pre_volume": r["pre_volume"],
-                             "post_volume": r["post_volume"]} for r in rows], columns=EXTVOL_COLS)
-        for c in ("pre_volume", "post_volume"):
+        new = pd.DataFrame(rows, columns=EXTVOL_COLS)
+        for c in EXTVOL_COLS[2:]:
             new[c] = pd.array(new[c], dtype="Int64")
         d = out / EXTVOL_DIR
         d.mkdir(parents=True, exist_ok=True)
         f = d / f"extvol_{str(td)[:7]}.csv"
-        old = pd.read_csv(f, dtype={"pre_volume": "Int64", "post_volume": "Int64"}) if f.exists() else None
+        old = pd.read_csv(f, dtype={c: "Int64" for c in EXTVOL_COLS[2:]}) if f.exists() else None
         merge_extvol(old, new, td).to_csv(f, index=False)
         for stale in sorted(d.glob("extvol_*.csv"))[:-EXTVOL_KEEP_FILES]:
             stale.unlink()
-    if core and len(rows) >= EXTVOL_MIN_ANSWERED * len(core):
+    if asked and len(rows) >= EXTVOL_MIN_ANSWERED * asked:
         meta["extvol_for"] = str(td)
     else:
-        errors.append(f"extended-hours volume for {td}: {len(rows)} of {len(core)} tickers answered"
-                      + (f" (stopped: {stopped})" if stopped else ""))
-    log(f"extvol {td}: {len(rows)} of {len(core)} answered, {len(failed)} failed, {round(time.time() - t0)}s")
+        errors.append(f"extended-hours volume for {td}: {len(rows)} of {asked} tickers answered ({', '.join(sources)})")
+    log(f"extvol {td}: {len(rows)} of {asked} answered from {sources}, {round(time.time() - t0)}s")
     return True
 
 
@@ -1133,73 +1125,34 @@ def mode_premarket(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt
     log(f"pre-market: {len(rows)} tickers")
 
 
-def _nasdaq_day(day: dt.date) -> list[dict]:
-    # Dec 21, 2026: a plain Python request timed out for days while the browser-like one (night quotes) was answered
-    r = nasdaq_get(f"https://api.nasdaq.com/api/calendar/earnings?date={day.isoformat()}")
-    if r.status_code != 200:
-        raise RuntimeError(f"Nasdaq earnings HTTP {r.status_code}")
-    js = r.json()
-    return ((js or {}).get("data") or {}).get("rows") or []
-
-
-EARNINGS_GIVE_UP = 2     # Nasdaq days in a row without an answer: stop asking it and use Yahoo
-
-
 def mode_earnings(out: pathlib.Path, stocks: list[str], meta: dict, now_et: dt.datetime):
-    """Dec 21, 2026: Nasdaq answered none of 24 days, each tried three times for 30 s, so this step ran from 4:11 to
-    4:57 PM ET, past the end of the refresh window, and the day's final bars were never fetched. Now it stops asking
-    after EARNINGS_GIVE_UP days in a row without an answer, and it runs only once the final bars are in (plan_auto)."""
+    """Each stock's next earnings date from Yahoo's calendar.
+
+    Dec 22, 2026: Nasdaq's website calendar came first until today, asked with a browser-like request. It had answered
+    none of its days for a week (on Dec 21 the wait ran the pass past the refresh window and the day's final bars were
+    missed), so every date already came from here. That request is gone: the desk does not dress a request up for a
+    site that is not answering it. What is lost with it is the time of day (before the open or after the close),
+    which this calendar does not give; "when" is "?" and the engine treats the whole day as the event."""
     log("earnings calendar")
-    silent = 0
     res: dict[str, dict] = {}
-    day, days, hits = now_et.date() - dt.timedelta(days=7), 0, 0
-    want = set(stocks)
-    while days < 32 and silent < EARNINGS_GIVE_UP:
-        if day.weekday() < 5:
-            for attempt in range(3):
-                try:
-                    rows = _nasdaq_day(day)
-                    for r in rows:
-                        s = (r.get("symbol") or "").upper().replace(".", "-")
-                        if s in want:
-                            hits += 1
-                            when = {"time-pre-market": "bmo", "time-after-hours": "amc"}.get(r.get("time"), "?")
-                            ent = res.setdefault(s, {})
-                            if day >= now_et.date():
-                                ent.setdefault("next", day.isoformat())
-                                ent.setdefault("when", when)
-                            else:
-                                ent["last"] = day.isoformat()
-                    silent = 0
-                    break
-                except Exception as e:
-                    if attempt == 2:
-                        silent += 1
-                        errors.append(f"nasdaq earnings {day}: {e!r}"[:160])
-                    time.sleep(3 * (attempt + 1))
-            time.sleep(0.6)
-        day += dt.timedelta(days=1)
-        days += 1
-    source = "nasdaq"
-    if hits < 40 or silent >= EARNINGS_GIVE_UP:  # Nasdaq blocked or broken: fall back to Yahoo per ticker
-        source = "yahoo"
-        import yfinance as yf
+    source = "yahoo"
+    import yfinance as yf
 
-        def one(t):
-            try:
-                c = yf.Ticker(t).calendar
-                d = c.get("Earnings Date") if isinstance(c, dict) else None
-                if d:
-                    d0 = d[0] if isinstance(d, (list, tuple)) else d
-                    return t, {"next": pd.Timestamp(d0).date().isoformat(), "when": "?"}
-            except Exception:
-                return t, None
+    def one(t):
+        try:
+            c = yf.Ticker(t).calendar
+            d = c.get("Earnings Date") if isinstance(c, dict) else None
+            if d:
+                d0 = d[0] if isinstance(d, (list, tuple)) else d
+                return t, {"next": pd.Timestamp(d0).date().isoformat(), "when": "?"}
+        except Exception:
             return t, None
+        return t, None
 
-        with cf.ThreadPoolExecutor(6) as ex:
-            for t, v in ex.map(one, stocks):
-                if v and v["next"] >= now_et.date().isoformat():
-                    res[t] = v
+    with cf.ThreadPoolExecutor(6) as ex:
+        for t, v in ex.map(one, stocks):
+            if v and v["next"] >= now_et.date().isoformat():
+                res[t] = v
     (out / "earnings.json").write_text(json.dumps({"asof": now_et.isoformat(timespec="minutes"),
                                                    "source": source, "tickers": res}, indent=0))
     meta.update({"earnings_asof": now_et.isoformat(timespec="minutes"), "earnings_source": source,
@@ -1260,8 +1213,10 @@ def plan_auto(now_et: dt.datetime, meta: dict, out: pathlib.Path) -> list[str]:
     if sessions_due(now_et, meta) and "daily" not in modes and "history" not in modes:
         modes.append("sessions")
     # extended-hours volume, once per finished trade date, in a pass that is not publishing bars (Dec 13, 2026)
+    # (Dec 22, 2026: only when the desk has a key for a source that allows the reading; without one the night pass
+    # notes "no source" once per trade date and nothing is asked)
     ev = extvol_day(now_et)
-    if ev is not None and meta.get("extvol_for") != str(ev) and not modes \
+    if ev is not None and meta.get("extvol_for") != str(ev) and not modes and extvol_has_source() \
             and int((meta.get("extvol_tries") or {}).get(str(ev), 0)) < EXTVOL_MAX_TRIES:
         modes.append("extvol")
     seen = []

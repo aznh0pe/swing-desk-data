@@ -90,4 +90,9 @@ jobs:
           UNIVERSE: ${{ github.event.inputs.universe || '' }}
           LOOP_LIMIT_MIN: ${{ github.event.inputs.test_handover == 'yes' && '1' || '330' }}
           KEEPER_FORCE: ${{ github.event.inputs.test_handover == 'yes' && '1' || '0' }}
+          # Keys for the sources that allow the extended-hours reading (pipeline/vendors.py). Empty until the owner
+          # adds them under Settings > Secrets and variables > Actions; without them that reading is skipped.
+          ALPACA_KEY_ID: ${{ secrets.ALPACA_KEY_ID }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          MASSIVE_API_KEY: ${{ secrets.MASSIVE_API_KEY }}
         run: bash pipeline/refresh_loop.sh

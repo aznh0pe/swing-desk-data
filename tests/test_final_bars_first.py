@@ -26,22 +26,22 @@ def test_earnings_wait_for_the_final_bars(tmp_path):
     assert "earnings" in F.plan_auto(at(16, 31), meta, tmp_path)
 
 
-def test_earnings_stop_asking_a_silent_nasdaq(tmp_path, monkeypatch):
-    asked = []
-
-    def dead(day):
-        asked.append(day)
-        raise TimeoutError("read timed out")
-
+def test_earnings_dates_come_from_one_calendar_and_nasdaqs_website_is_not_asked(tmp_path, monkeypatch):
+    """Dec 22, 2026: the browser-like request to Nasdaq's website calendar is gone (it had answered nothing for a week
+    and on Dec 21 its waits cost the day's final bars)."""
     class T:
-        def __init__(self, t): self.calendar = {"Earnings Date": [dt.date(2027, 1, 20)]}
+        def __init__(self, t): self.calendar = {"Earnings Date": [dt.date(2027, 1, 20)]} if t != "OLD" else {"Earnings Date": [dt.date(2026, 11, 2)]}
 
     import yfinance as yf
-    monkeypatch.setattr(F, "_nasdaq_day", dead); monkeypatch.setattr(F.time, "sleep", lambda s: None)
     monkeypatch.setattr(yf, "Ticker", T)
+    monkeypatch.setattr(F, "nasdaq_get", lambda *a, **k: (_ for _ in ()).throw(AssertionError("Nasdaq's website was asked")))
     meta = {}
-    F.mode_earnings(tmp_path, ["AAA", "BBB"], meta, at(16, 31))
-    assert len(asked) == 6 and meta["earnings_source"] == "yahoo" and meta["earnings_count"] == 2
+    F.mode_earnings(tmp_path, ["AAA", "BBB", "OLD"], meta, at(16, 31))
+    assert meta["earnings_source"] == "yahoo" and meta["earnings_count"] == 2          # a date already past is not a next date
+    import json
+    doc = json.loads((tmp_path / "earnings.json").read_text())
+    assert doc["source"] == "yahoo" and doc["tickers"]["AAA"] == {"next": "2027-01-20", "when": "?"}
+    assert not hasattr(F, "_nasdaq_day") and "calendar/earnings" not in pathlib.Path(F.__file__).read_text()
 
 
 def test_the_loop_goes_on_until_the_final_bars_are_in():
