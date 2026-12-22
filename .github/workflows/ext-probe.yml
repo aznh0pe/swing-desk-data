@@ -1,0 +1,29 @@
+name: ext-probe
+
+# Run by hand only. Prints what Nasdaq answers for the extended-trading totals, asked several ways (pipeline/ext_probe.py).
+# It has its own queue, so it runs beside the market-data loop, and it writes nothing.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ext-probe
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pipeline/requirements.txt
+      - name: Install
+        run: pip install -r pipeline/requirements.txt
+      - name: Probe
+        run: cd pipeline && python ext_probe.py
