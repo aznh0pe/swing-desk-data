@@ -947,8 +947,13 @@ def mode_night(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt.dat
 # Dec 22, 2026: the first source, Nasdaq's website, refused the nightly request from Dec 17 on. The desk does not work
 # around a refusal, so that request is gone. The reading now comes from a source that gives the desk a key
 # (pipeline/vendors.py): Alpaca's consolidated-tape bars for the whole original list, and Massive's bars for the night
-# session on a short list. With no key the reading has no source: nothing is asked and the pass says so in
-# extvol_last, which the desk shows as "paused". The after-hours figure still includes the closing auction's prints.
+# session on a short list. With no key nothing is asked and nothing is written.
+#
+# Later the same day the owner asked whether the reading is needed at all. It is not: nothing trades on it, four
+# sessions (Dec 11-16) answered its question the same way (92-94% of a typical ticker's shares in regular hours), and
+# the 23/5 timing test runs on prices. The reading is retired and no keys were set up for it. The reader below stays,
+# switched off, for the day a key exists for another reason (night-session bars, a longer price history).
+# The after-hours figure includes the closing auction's prints.
 EXTVOL_DIR = "extvol"
 EXTVOL_COLS = ["date", "ticker", "pre_volume", "post_volume", "night_volume"]
 EXTVOL_MIN_ANSWERED = 0.6      # below this share of the tickers asked the trade date is asked again on the next pass
@@ -1001,13 +1006,7 @@ def mode_extvol(out: pathlib.Path, items: list[dict], meta: dict, now_et: dt.dat
     akeys, mkey = V.alpaca_keys(env), V.massive_key(env)
     stamp = {"for": str(td), "at_et": now_et.isoformat(timespec="minutes"), "list": len(core)}
     if not akeys and not mkey:
-        last = meta.get("extvol_last") or {}
-        if last.get("stopped") == "no source" and last.get("for") == str(td):
-            return False                       # already noted for this trade date: the meta file is left alone
-        meta["extvol_last"] = {**stamp, "asked": 0, "answered": 0, "failed": 0, "stopped": "no source", "sources": [],
-                               "note": "no key for a source that allows this reading (ALPACA_KEY_ID and ALPACA_SECRET_KEY, or "
-                                       "MASSIVE_API_KEY, as repository secrets); Nasdaq's website is no longer asked"}
-        return False
+        return False                           # no key, no reading: nothing is asked and nothing is written
     tries = meta.get("extvol_tries") or {}
     if int(tries.get(str(td), 0)) >= EXTVOL_MAX_TRIES:
         return False
@@ -1213,8 +1212,8 @@ def plan_auto(now_et: dt.datetime, meta: dict, out: pathlib.Path) -> list[str]:
     if sessions_due(now_et, meta) and "daily" not in modes and "history" not in modes:
         modes.append("sessions")
     # extended-hours volume, once per finished trade date, in a pass that is not publishing bars (Dec 13, 2026)
-    # (Dec 22, 2026: only when the desk has a key for a source that allows the reading; without one the night pass
-    # notes "no source" once per trade date and nothing is asked)
+    # (Dec 22, 2026: only when the desk has a key for a source that allows the reading; the reading is retired and
+    # without a key nothing is asked)
     ev = extvol_day(now_et)
     if ev is not None and meta.get("extvol_for") != str(ev) and not modes and extvol_has_source() \
             and int((meta.get("extvol_tries") or {}).get(str(ev), 0)) < EXTVOL_MAX_TRIES:

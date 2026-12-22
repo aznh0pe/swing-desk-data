@@ -87,16 +87,13 @@ def _items(n=10):
                                                                                         {"ticker": "^VIX", "type": "index", "tier": "core"}]
 
 
-def test_without_a_key_nothing_is_asked_and_the_pass_says_the_reading_has_no_source(tmp_path):
+def test_without_a_key_nothing_is_asked_and_nothing_is_written(tmp_path):
+    """The reading is retired (the owner, Dec 22: is it even needed? no). Without a key the pass is a no-op."""
     asked = []
     meta = {}
     now = dt.datetime(2026, 12, 21, 21, 0, tzinfo=V.ET)
     assert F.mode_extvol(tmp_path, _items(), meta, now, get=lambda *a, **k: asked.append(a), env={}) is False
-    assert asked == [] and meta["extvol_last"]["stopped"] == "no source" and "no longer asked" in meta["extvol_last"]["note"]
-    assert "extvol_for" not in meta and "extvol_tries" not in meta and not (tmp_path / "extvol").exists()
-    first = dict(meta["extvol_last"])
-    later = dt.datetime(2026, 12, 21, 23, 0, tzinfo=V.ET)                       # the next pass leaves the note as it is
-    assert F.mode_extvol(tmp_path, _items(), meta, later, env={}) is False and meta["extvol_last"] == first
+    assert asked == [] and meta == {} and not (tmp_path / "extvol").exists()
     assert F.extvol_has_source({}) is False and F.extvol_has_source({"MASSIVE_API_KEY": "m"}) is True
     src = (pathlib.Path(F.__file__).read_text() + pathlib.Path(V.__file__).read_text())
     assert "extended-trading" not in src and "impersonate" not in pathlib.Path(V.__file__).read_text()   # the refused request is gone
