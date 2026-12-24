@@ -50,23 +50,31 @@ def test_the_passes_before_the_close_are_timed_for_the_two_scans():
     assert not kw.closing(at_(full, 14, 59)) and kw.closing(at_(full, 15, 0)) and kw.closing(at_(full, 15, 59)) and not kw.closing(at_(full, 16, 0))
     assert not kw.closing(at_(half, 11, 59)) and kw.closing(at_(half, 12, 0)) and not kw.closing(at_(half, 13, 0)) and not kw.closing(at_(half, 15, 30))
     assert not kw.closing(at_(sat, 15, 30)) and kw.closing_sleep(at_(sat, 15, 30)) is None and kw.closing_sleep(at_(full, 14, 30)) is None
-    # a full day: passes start at 3:03, 3:13, 3:23, 3:33, 3:43 and 3:53 PM ET
-    assert kw.closing_sleep(at_(full, 15, 6, 30)) == 390           # the 3:01 pass just ended: the next starts at 3:13
-    assert kw.closing_sleep(at_(full, 15, 18, 30)) == 270          # ... then 3:23
+    # a full day: after the 3:01 pass of the 10-minute rhythm, passes start at 3:17, 3:27, 3:35, 3:43 and 3:53 PM ET
+    assert kw.closing_marks(full) == (43, 33, 25, 17, 7) and kw.closing_marks(half) == (48, 38, 29, 21, 9)
+    assert kw.closing_sleep(at_(full, 15, 6, 30)) == 630           # the 3:01 pass just ended: the next starts at 3:17
+    assert kw.closing_sleep(at_(full, 15, 12, 30)) == 270          # ... then 3:17
     assert kw.closing_sleep(at_(full, 15, 48, 40)) == 260          # the 3:43 pass ended: 3:53
     assert kw.closing_sleep(at_(full, 15, 58, 30)) == 150          # past the last one: a minute after the close
-    assert kw.closing_sleep(at_(full, 15, 12, 58)) == 600 + 2      # two seconds before a mark is too late for it
-    # a half day: 12:03 ... 12:53 PM ET; the scans start about 12:21 and 12:52
-    assert kw.closing_sleep(at_(half, 12, 8, 0)) == 300 and kw.closing_sleep(at_(half, 12, 38, 40)) == 260
-    # what the two scans read: a pass is published 4.5 to 6 minutes after it starts
-    for day, close_h, scan1 in ((full, 16, (15, 26, 10)), (half, 13, (12, 21, 10))):
+    assert kw.closing_sleep(at_(full, 15, 16, 58)) == 600 + 2      # two seconds before a mark is too late for it
+    # a half day: 12:01, then 12:12, 12:22, 12:31, 12:39 and 12:51 PM ET
+    assert kw.closing_sleep(at_(half, 12, 7, 0)) == 300 and kw.closing_sleep(at_(half, 12, 36, 40)) == 140
+    # what the two scans read. Measured Dec 7 to 24, 2026 (27 runs): a full day's pre-close scan starts 32.8 to 33.7
+    # minutes before the close and its late check 6.3 to 7.1; a half day's 38.3 and 11.3. A pass is published up to
+    # 6 minutes after it starts (3.5 to 5.7 measured). Each scan may start a minute early or a minute and a half late.
+    for day, close_h, kind in ((full, 16, "full"), (half, 13, "half")):
         close = at_(day, close_h, 0)
-        starts = [close - dt.timedelta(minutes=m) for m in kw.CLOSING_MARKS]
-        for scan in (at_(day, *scan1), close - dt.timedelta(minutes=8, seconds=15)):
-            read = max(s for s in starts if s + dt.timedelta(minutes=6) <= scan)       # the newest pass surely published
-            age = (scan - read).total_seconds() / 60
-            margin = (scan - (read + dt.timedelta(minutes=6))).total_seconds() / 60
-            assert age <= 14 and margin >= 2, (day, scan, age, margin)
+        starts = [close - dt.timedelta(minutes=m) for m in kw.closing_marks(day)]
+        assert all((a - b).total_seconds() >= 7 * 60 for a, b in zip(starts[1:], starts))      # no pass runs into the next
+        for typical in kw.SCAN_STARTS[kind]:
+            for shift in (1.0, 0.0, -1.5):
+                scan = close - dt.timedelta(minutes=typical + shift)
+                read = max(s for s in starts if s + dt.timedelta(minutes=6) <= scan)   # the newest pass surely published
+                age = (scan - read).total_seconds() / 60
+                margin = (scan - (read + dt.timedelta(minutes=6))).total_seconds() / 60
+                assert age <= 11.6 and margin >= 2.4, (day, typical, shift, age, margin)
+                if shift == 0.0:
+                    assert age <= 10.1, (day, typical, age)
     loop = (pathlib.Path(__file__).resolve().parent.parent / "pipeline" / "refresh_loop.sh").read_text()
     assert "keeper_window.py closing-sleep" in loop and 'sleep "$secs"' in loop and "sleep 5 " not in loop
     # the loop hands over when main has moved, never in the closing window, and carries on when the hand-over fails

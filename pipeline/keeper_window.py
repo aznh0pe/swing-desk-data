@@ -40,7 +40,19 @@ def window(now_et: dt.datetime) -> tuple[dt.datetime, dt.datetime] | None:
 
 
 CLOSING_MIN = 60             # minutes before the close in which the loop's passes are timed for the two scans
-CLOSING_MARKS = (57, 47, 37, 27, 17, 7)      # a pass starts this many minutes before the close
+# A pass starts this many minutes before the close. Measured on the scans of Dec 7 to 24, 2026 (27 runs): on a full
+# day the pre-close scan starts 32.8 to 33.7 minutes before the close and the late check 6.3 to 7.1; on a half day
+# (its own two tasks, Dec 24) 38.3 and 11.3. A pass is published up to 6 minutes after it starts. So the pass each
+# scan reads starts 43 and 17 minutes before the close on a full day, 48 and 21 on a half day: published at least
+# 2.5 minutes before the scan starts, with prices 9.5 to 10 minutes old when it does.
+# With the pass the 10-minute rhythm starts a minute into the window, that is six passes in the hour, as before.
+CLOSING_MARKS = (43, 33, 25, 17, 7)
+CLOSING_MARKS_HALF = (48, 38, 29, 21, 9)
+SCAN_STARTS = {"full": (33.5, 7.0), "half": (38.3, 11.3)}      # minutes before the close, as measured
+
+
+def closing_marks(d) -> tuple:
+    return CLOSING_MARKS_HALF if (cal and cal.is_early_close(d)) else CLOSING_MARKS
 
 
 def _close_of(now_et: dt.datetime):
@@ -51,8 +63,9 @@ def _close_of(now_et: dt.datetime):
 
 
 def closing(now_et: dt.datetime) -> bool:
-    """The last CLOSING_MIN minutes of a session. The pre-close scan (it starts about 34 minutes before the close, 39
-    on a half day) and the late check (about 8 before) decide sells and buys at the close on these prices."""
+    """The last CLOSING_MIN minutes of a session. The pre-close scan (it starts about 34 minutes before the close, 38
+    on a half day) and the late check (about 7 before, 11 on a half day) decide sells and buys at the close on these
+    prices."""
     close = _close_of(now_et)
     return close is not None and close - dt.timedelta(minutes=CLOSING_MIN) <= now_et < close
 
@@ -62,12 +75,14 @@ def closing_sleep(now_et: dt.datetime) -> int | None:
     Dec 23, 2026: with passes at one minute past every 10-minute mark the late check read prices 17 minutes old, and
     the pre-close scan got its prices 47 seconds before it started. The load stays what it was (a pass every 10
     minutes: Dec 24, the source refused a second quote session 8 minutes after the first, so this is no day to ask
-    twice as often); the passes are moved instead: starting 47 and 17 minutes before the close they are published,
-    5 to 6 minutes later, 7 and 3 minutes before the two scans read them (prices about 13 and 9 minutes old)."""
+    twice as often); the passes are moved instead (closing_marks). Dec 24: the first set of marks (47 and 17 minutes
+    before the close on every day) gave the half-day late check prices 15.7 minutes old, because it starts 11 minutes
+    before the close, not 8, and would have given a full day's first scan 13.5: the marks now follow the measured
+    starts of the scans, by kind of day."""
     if not closing(now_et):
         return None
     close = _close_of(now_et)
-    for m in CLOSING_MARKS:
+    for m in closing_marks(now_et.date()):
         t = close - dt.timedelta(minutes=m)
         if t > now_et + dt.timedelta(seconds=5):
             return int((t - now_et).total_seconds())

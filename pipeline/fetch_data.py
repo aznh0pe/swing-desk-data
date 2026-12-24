@@ -79,7 +79,10 @@ def _long_from_yf(df: pd.DataFrame, batch: list[str]) -> pd.DataFrame:
     return pd.concat(out, ignore_index=True) if out else pd.DataFrame()
 
 
-def yf_download(tickers: list[str], **kw) -> tuple[pd.DataFrame, list[str]]:
+def yf_download(tickers: list[str], straggler_tries: int = 3, **kw) -> tuple[pd.DataFrame, list[str]]:
+    """straggler_tries: how often a ticker the batch came back without is asked for by itself (with a growing pause
+    between tries). The daily and history downloads keep 3; the intraday pass, which runs every 10 minutes and whose
+    age decides how old the scans' prices are, asks once."""
     import yfinance as yf
 
     frames, failed = [], []
@@ -102,7 +105,7 @@ def yf_download(tickers: list[str], **kw) -> tuple[pd.DataFrame, list[str]]:
         # retry stragglers one by one
         for t in missing:
             ok = False
-            for attempt in range(3):
+            for attempt in range(max(0, int(straggler_tries))):
                 try:
                     df = yf.download(t, progress=False, auto_adjust=adj, timeout=30, **kw)
                     one = _long_from_yf(df, [t])
@@ -112,7 +115,8 @@ def yf_download(tickers: list[str], **kw) -> tuple[pd.DataFrame, list[str]]:
                         break
                 except Exception as e:
                     errors.append(f"yf {t}: {e!r}"[:160])
-                time.sleep(2 * (attempt + 1))
+                if attempt + 1 < straggler_tries:
+                    time.sleep(2 * (attempt + 1))
             if not ok:
                 failed.append(t)
         if not got.empty:
@@ -1380,12 +1384,47 @@ INTRADAY_MIN_SHARE = 0.6      # today's bars for fewer tickers than this share: 
 OPEN_FIRM_MIN = 45
 
 
+STALE_SESSIONS = 3            # a ticker with no bar in the daily file's newest sessions has stopped trading
+
+
+def stale_tickers(out: pathlib.Path, meta: dict) -> set:
+    """Tickers of the daily file whose last bar is older than its newest STALE_SESSIONS sessions: delisted, merged or
+    matured names the universe still lists. Dec 24, 2026: 16 of 2,289, last traded between Nov 6 and Dec 17; every
+    intraday pass asked for each of them four times with pauses, about 225 of its 340 seconds, and that pass's length
+    is what makes the pre-close scans' prices old. Worked out once per daily file and kept in meta.json."""
+    key = str(meta.get("daily_last_date") or "")
+    kept = meta.get("daily_stale") or {}
+    if key and kept.get("for") == key:
+        return set(kept.get("tickers") or [])
+    p = out / "daily.csv.gz"
+    if not p.exists():
+        return set()
+    try:
+        d = pd.read_csv(p, usecols=["date", "ticker"])
+        days = sorted(d["date"].unique())
+        if len(days) <= STALE_SESSIONS:
+            return set()
+        last = d.groupby("ticker")["date"].max()
+        stale = sorted(last[last < days[-STALE_SESSIONS]].index)
+    except Exception as e:
+        errors.append(f"stale tickers: {e!r}"[:160])
+        return set()
+    if len(stale) > 0.05 * max(1, d["ticker"].nunique()):          # that many at once is a broken file, not delistings
+        errors.append(f"stale tickers: {len(stale)} look stopped at once; none is skipped")
+        return set()
+    meta["daily_stale"] = {"for": key or str(days[-1])[:10], "tickers": stale}
+    return set(stale)
+
+
 def mode_intraday(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt.datetime, quote_json=None):
     """Today's bar so far for every ticker. Dec 24, 2026: that morning the source's 5-minute bars had nothing of the
     day for hours while its quotes were live. The pre-close scans decide on this file, so when the daily bars lack
     today for most tickers during the session, the tickers without one take theirs from the quotes."""
     log("intraday snapshot")
-    df, failed = yf_download(tickers, period="5d", interval="1d")
+    began = time.time()
+    gone = stale_tickers(out, meta) & set(tickers)
+    tickers = [t for t in tickers if t not in gone]
+    df, failed = yf_download(tickers, straggler_tries=1, period="5d", interval="1d")
     today = pd.Timestamp(now_et.date())
     cols = ["date", "ticker", "open", "high", "low", "close", "volume"]
     df = _clean(df) if (df is not None and not df.empty) else pd.DataFrame(columns=cols)
@@ -1409,7 +1448,8 @@ def mode_intraday(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt.
     snap["asof"] = now_et.isoformat(timespec="minutes")
     snap.to_csv(out / "intraday.csv", index=False)
     meta.update({"intraday_asof": now_et.isoformat(timespec="minutes"), "intraday_tickers": int(len(snap)),
-                 "intraday_source": source, "intraday_widened": widened})
+                 "intraday_source": source, "intraday_widened": widened, "intraday_skipped": len(gone),
+                 "intraday_secs": int(round(time.time() - began))})
     log(f"intraday: {len(snap)} tickers ({source}); range widened to hold the open or the last price: "
         f"{'not yet, the open is not firm' if widened is None else widened}")
 
