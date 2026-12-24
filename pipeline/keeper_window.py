@@ -39,6 +39,23 @@ def window(now_et: dt.datetime) -> tuple[dt.datetime, dt.datetime] | None:
     return start, end
 
 
+CLOSING_MIN = 50             # minutes before the close in which the loop refreshes back to back
+
+
+def closing(now_et: dt.datetime) -> bool:
+    """The last CLOSING_MIN minutes of a session. The pre-close scan (35 minutes before the close) and the late check
+    (13 before) decide sells and buys at the close on these prices. Dec 23, 2026: with a pass every 10 minutes and
+    passes of 5 to 6 minutes, the late check read prices 17 minutes old and the pre-close scan had its prices 47
+    seconds before it started. Back to back, a scan at any moment reads prices at most two passes old (about 11
+    minutes)."""
+    d = now_et.date()
+    trading = cal.is_trading_day(d) if cal else d.weekday() < 5
+    if not trading:
+        return False
+    close = dt.datetime.combine(d, dt.time(13, 0) if (cal and cal.is_early_close(d)) else dt.time(16, 0), ET)
+    return close - dt.timedelta(minutes=CLOSING_MIN) <= now_et < close
+
+
 def keep_running(now_et: dt.datetime) -> bool:
     w = window(now_et)
     return bool(w and w[0] <= now_et < w[1])
@@ -54,7 +71,9 @@ def final_missing(now_et: dt.datetime, meta: dict | None) -> bool:
     if not w or not meta or not (w[1] <= now_et < w[1] + dt.timedelta(hours=FINAL_WAIT_H)):
         return False
     today = str(now_et.date())        # the four-session summary runs in the pass after the final bars: wait for it too
-    return str(meta.get("daily_final_for") or "") < today or str(meta.get("sessions_for") or "") < today
+    # Dec 23, 2026: and for the evening pass that fetches the newest bars again, 50 minutes after the close (mode settle)
+    return (str(meta.get("daily_final_for") or "") < today or str(meta.get("sessions_for") or "") < today
+            or str(meta.get("settled_pm") or "") < today)
 
 
 WATCH_HOURS = 18   # stay alive (asleep, fetching nothing) when the next refresh window starts within this many hours
@@ -101,6 +120,10 @@ def in_night_session(now_et: dt.datetime) -> bool:
 
 if __name__ == "__main__":
     now = dt.datetime.now(ET)
+    if sys.argv[1:] == ["closing"]:      # exit 0 = the last minutes before the close (refresh back to back), 1 = not
+        on = closing(now)
+        print(f"{now:%Y-%m-%d %H:%M} ET: closing window {'on' if on else 'off'}")
+        sys.exit(0 if on else 1)
     if sys.argv[1:] == ["night"]:        # exit 0 = the night session is on (take a snapshot), 1 = it is not
         on = in_night_session(now)
         print(f"{now:%Y-%m-%d %H:%M} ET: night session {'on' if on else 'off'}")

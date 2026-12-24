@@ -38,3 +38,20 @@ def test_loop_script_is_valid_and_the_workflow_runs_it():
     subprocess.run(["bash", "-n", str(ROOT / "pipeline" / "refresh_loop.sh")], check=True)
     wf = (ROOT / ".github" / "workflows" / "market-data.yml").read_text()
     assert "bash pipeline/refresh_loop.sh" in wf and "actions: write" in wf and "timeout-minutes: 350" in wf
+
+
+def test_the_last_minutes_before_the_close_refresh_back_to_back():
+    """Dec 23, 2026: the late pre-close check read prices 17 minutes old, and a fix to the feed waited 5 hours for the
+    running night watch to hand over."""
+    import datetime as dt
+    import pathlib
+    at_ = lambda d, h, m: dt.datetime.combine(d, dt.time(h, m), kw.ET)
+    full, half, sat = dt.date(2026, 12, 23), dt.date(2026, 12, 24), dt.date(2026, 12, 26)
+    assert not kw.closing(at_(full, 15, 9)) and kw.closing(at_(full, 15, 10)) and kw.closing(at_(full, 15, 59)) and not kw.closing(at_(full, 16, 0))
+    assert not kw.closing(at_(half, 12, 9)) and kw.closing(at_(half, 12, 10)) and not kw.closing(at_(half, 13, 0)) and not kw.closing(at_(half, 15, 30))
+    assert not kw.closing(at_(sat, 15, 30))
+    loop = (pathlib.Path(__file__).resolve().parent.parent / "pipeline" / "refresh_loop.sh").read_text()
+    assert "keeper_window.py closing" in loop and "sleep 5" in loop
+    # the loop hands over when main has moved, never in the closing window, and carries on when the hand-over fails
+    assert "code_moved()" in loop and "! python pipeline/keeper_window.py closing >/dev/null 2>&1 && code_moved" in loop
+    assert loop.index("main has moved: handed over") < loop.index("this run carries on with its own code")

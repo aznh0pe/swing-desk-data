@@ -468,6 +468,98 @@ def mode_dailyfix(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt.
         meta["daily_fix"]["fixed_utc"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
 
 
+# ----------------------------------------------------------------------------- a day's bar settles after the first fetch
+# Dec 23, 2026 (found while repairing Dec 22): the bar fetched 20 minutes after the close is not the bar the same
+# source shows later. Fetched again a day on, Dec 22's high was higher for 211 of 2,267 tickers (never lower; 52 by
+# more than 0.25%, 7 by more than 1%), its low lower for 153, and after that one re-fetch the bar no longer moved.
+# The first fetch was short of the session's own 30-minute bars for 121 tickers. Every rule is tested on settled bars
+# (the weekly history), yet a scan read the first-fetch bar of the day before until the next evening's download.
+# So the newest sessions are fetched again, twice: about 50 minutes after the close (before the post-close scan) and
+# in the first pass of the next morning (before the pre-market check). Each pass says in meta.json how many bars
+# moved (daily_settle), which is the measure of when a bar has settled.
+SETTLE_DAYS = 2               # the newest sessions in the file that are fetched again
+SETTLE_AFTER_CLOSE_MIN = 50   # the evening pass: this long after the close
+SETTLE_MIN_SHARE = 0.6        # a day is replaced only when the fetch has this share of the file's tickers for it
+SETTLE_MOVED = 0.0005         # a field that moved by more than this counts as moved
+SETTLE_SANE = 0.25            # a fetch whose closes sit this far from the file's for over 2% of tickers is not used
+
+
+def settle_due(now_et: dt.datetime, meta: dict) -> str | None:
+    """"pm" about 50 minutes after the close of a trading day whose final bars are in; "am" before the open of a
+    trading day; None when that pass has been made (meta settled_pm / settled_am hold the day) or it is not time."""
+    d, t = now_et.date(), now_et.time()
+    if not (cal.is_trading_day(d) if cal else d.weekday() < 5):
+        return None
+    close_t = dt.time(13, 0) if (cal and cal.is_early_close(d)) else dt.time(16, 0)
+    after = (dt.datetime.combine(d, close_t) + dt.timedelta(minutes=SETTLE_AFTER_CLOSE_MIN)).time()
+    if t >= after and meta.get("daily_final_for") == str(d) and meta.get("settled_pm") != str(d):
+        return "pm"
+    if dt.time(4, 0) <= t < REGULAR_OPEN and meta.get("settled_am") != str(d):
+        return "am"
+    return None
+
+
+def mode_settle(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt.datetime, download=None):
+    """Fetch the newest SETTLE_DAYS sessions again and put their bars in the daily file in place of the first-fetch
+    ones, on the file's price basis. Nothing is written unless the fetch is whole and sane; a ticker the fetch lacks
+    keeps the bar it had."""
+    slot = settle_due(now_et, meta)
+    p = out / "daily.csv.gz"
+    if slot is None or not p.exists():
+        return
+    meta["settled_" + slot] = str(now_et.date())            # one try per slot and day, whatever comes of it
+    df = _clean(pd.read_csv(p))
+    days = sorted(d for d in df["date"].unique() if _is_trading(d))[-SETTLE_DAYS:]
+    if not days:
+        return
+    d0 = pd.Timestamp(days[0])
+    win = {"start": (d0 - pd.Timedelta(days=9)).date().isoformat(),
+           "end": (pd.Timestamp(now_et.date()) + pd.Timedelta(days=1)).date().isoformat(), "interval": "1d"}
+    got = _started_bars(_clean((download or yf_quick)(tickers, **win)), now_et)
+    rec = {"at_utc": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "slot": slot, "days": {}}
+    log_ = list(meta.get("daily_settle") or [])[-11:]
+    meta["daily_settle"] = log_ + [rec]
+    if got.empty:
+        rec["skipped"] = "nothing fetched"
+        return
+    new = got[got["date"].isin(days)]
+    new = _on_basis(new, got[~got["date"].isin(days)], df)
+    key = ["date", "ticker"]
+    old = df[df["date"].isin(days)]
+    both = old.merge(new, on=key, suffixes=("_old", "_new"))
+    if both.empty:
+        rec["skipped"] = "no bar in common"
+        return
+    off = ((both["close_new"] / both["close_old"] - 1).abs() > SETTLE_SANE).mean()
+    if off > 0.02:
+        rec["skipped"] = f"{off:.1%} of closes sit over {SETTLE_SANE:.0%} from the file's: not used"
+        errors.append("settle: " + rec["skipped"])
+        return
+    use = []
+    for day in days:
+        n_file, b = int((old["date"] == day).sum()), both[both["date"] == day]
+        tag = str(pd.Timestamp(day).date())
+        if n_file == 0 or len(b) < SETTLE_MIN_SHARE * n_file:
+            rec["days"][tag] = {"tickers": len(b), "skipped": "the fetch has too few tickers for this day"}
+            continue
+        moved = {f: int(((b[f + "_new"] / b[f + "_old"] - 1).abs() > SETTLE_MOVED).sum()) for f in ("open", "high", "low", "close")}
+        rec["days"][tag] = {"tickers": len(b), **moved, "high_up": int((b["high_new"] > b["high_old"] * (1 + SETTLE_MOVED)).sum()),
+                            "low_down": int((b["low_new"] < b["low_old"] * (1 - SETTLE_MOVED)).sum())}
+        use.append(day)
+    if not use:
+        return
+    take = new[new["date"].isin(use)].merge(old[key], on=key)            # only bars the file already has are replaced
+    idx = df.set_index(key).index.isin(take.set_index(key).index)
+    fixed = _clean(pd.concat([df[~idx], take[df.columns]], ignore_index=True))
+    if len(fixed) != len(df) or missing_days(fixed):
+        rec["skipped"] = "the result did not hold the file's rows and days: not written"
+        errors.append("settle: " + rec["skipped"])
+        return
+    fixed.to_csv(p, index=False, compression="gzip")
+    meta["daily_updated_utc"] = rec["at_utc"]
+    log(f"settle ({slot}): {json.dumps(rec['days'])}")
+
+
 def mode_daily(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt.datetime,
                all_tickers: list[str] | None = None):
     """Daily bars for `tickers`. With all_tickers, `tickers` is a subset being added (new universe members):
@@ -1396,6 +1488,9 @@ def plan_auto(now_et: dt.datetime, meta: dict, out: pathlib.Path) -> list[str]:
     # a trading day missing from the daily file is asked for again, by itself (Dec 23, 2026)
     if "daily" not in modes and "history" not in modes and dailyfix_due(out, meta, now_et):
         modes.append("dailyfix")
+    # the newest sessions' bars are fetched again once they have settled (Dec 23, 2026), after any repair
+    if "daily" not in modes and "history" not in modes and settle_due(now_et, meta):
+        modes.append("settle")
     # the sessions summary (23/5 timing study) never runs in the pass that publishes the day's final bars
     if sessions_due(now_et, meta) and "daily" not in modes and "history" not in modes:
         modes.append("sessions")
@@ -1491,6 +1586,7 @@ def main():
         try:
             {"daily": lambda: mode_daily(out, tickers, meta, now_et),
              "dailyfix": lambda: mode_dailyfix(out, tickers, meta, now_et),
+             "settle": lambda: mode_settle(out, tickers, meta, now_et),
              "intraday": lambda: mode_intraday(out, tickers, meta, now_et),
              "premarket": lambda: mode_premarket(out, tickers, meta, now_et),
              "earnings": lambda: mode_earnings(out, stocks, meta, now_et),

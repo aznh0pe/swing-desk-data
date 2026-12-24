@@ -12,6 +12,18 @@ START=$(date +%s)
 LIMIT=$(( ${LOOP_LIMIT_MIN:-330} * 60 ))   # hand over to a new run well before GitHub's 6-hour job limit (LOOP_LIMIT_MIN: tests)
 FAILS=0
 NIGHT_SLOT=""   # the half hour of the last night snapshot (Dec 7, 2026)
+START_SHA=$(git rev-parse HEAD 2>/dev/null || echo "")   # the code this run is on (Dec 23, 2026: see code_moved)
+
+# Dec 23, 2026: a fix pushed at 6:30 PM waited until the running night watch handed over at its 5.5-hour limit,
+# because a run keeps the code it started with. The loop now looks at main every turn and hands over to a new run
+# as soon as main has moved, except in the last minutes before the close, when every pass counts.
+code_moved() {
+  [ -n "$START_SHA" ] || return 1
+  git fetch -q --depth 1 origin main 2>/dev/null || return 1
+  local head
+  head=$(git rev-parse FETCH_HEAD 2>/dev/null) || return 1
+  [ "$head" != "$START_SHA" ]
+}
 
 pass() {
   for attempt in 1 2 3; do
@@ -62,6 +74,13 @@ while :; do
       || echo "::warning::hand-over failed; the next scheduled run carries on"
     exit 0
   fi
+  if ! python pipeline/keeper_window.py closing >/dev/null 2>&1 && code_moved; then
+    if gh workflow run market-data.yml --repo "$REPO" --ref main -f mode=auto -f branch="$BRANCH" -f universe="${UNIVERSE:-}"; then
+      echo "main has moved: handed over to a new run on the new code"
+      exit 0
+    fi
+    echo "::warning::main has moved but the hand-over failed; this run carries on with its own code"
+  fi
   if [ "$KEEP" -eq 2 ]; then
     # Night watch (Dec 3, 2026): between windows the run stays alive and fetches nothing, so the pre-market
     # refresh starts on time whatever GitHub's schedule does that morning.
@@ -81,7 +100,11 @@ while :; do
     sleep 300
     continue
   fi
-  now=$(date +%s); sleep $(( 600 - now % 600 + 60 ))   # one minute past every 10-minute mark
+  if python pipeline/keeper_window.py closing >/dev/null 2>&1; then
+    sleep 5                                              # the last 50 minutes before the close: back to back
+  else
+    now=$(date +%s); sleep $(( 600 - now % 600 + 60 ))   # one minute past every 10-minute mark
+  fi
   one
 done
 exit $(( FAILS > 2 ))

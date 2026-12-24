@@ -48,7 +48,9 @@ def test_the_loop_goes_on_until_the_final_bars_are_in():
     late = {"daily_final_for": "2026-12-18"}
     assert K.final_missing(at(16, 57), late) and not K.final_missing(at(16, 30), late)   # inside the window: the window rules
     assert K.final_missing(at(16, 57), {"daily_final_for": "2026-12-21", "sessions_for": "2026-12-18"})
-    assert not K.final_missing(at(16, 57), {"daily_final_for": "2026-12-21", "sessions_for": "2026-12-21"})
+    done = {"daily_final_for": "2026-12-21", "sessions_for": "2026-12-21"}
+    assert K.final_missing(at(16, 57), done)                       # Dec 23, 2026: the evening settle pass is waited for too
+    assert not K.final_missing(at(16, 57), {**done, "settled_pm": "2026-12-21"})
     assert not K.final_missing(at(21, 0), late) and not K.final_missing(at(16, 57), None)
     assert not K.final_missing(at(17, 0, dt.date(2026, 12, 20)), late)                  # a Sunday
 
