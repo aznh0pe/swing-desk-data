@@ -100,8 +100,8 @@ while :; do
     sleep 300
     continue
   fi
-  if python pipeline/keeper_window.py closing >/dev/null 2>&1; then
-    sleep 5                                              # the last 50 minutes before the close: back to back
+  if secs=$(python pipeline/keeper_window.py closing-sleep 2>/dev/null) && [ -n "$secs" ]; then
+    sleep "$secs"                                        # the last hour before the close: passes timed for the two scans
   else
     now=$(date +%s); sleep $(( 600 - now % 600 + 60 ))   # one minute past every 10-minute mark
   fi

@@ -39,21 +39,39 @@ def window(now_et: dt.datetime) -> tuple[dt.datetime, dt.datetime] | None:
     return start, end
 
 
-CLOSING_MIN = 50             # minutes before the close in which the loop refreshes back to back
+CLOSING_MIN = 60             # minutes before the close in which the loop's passes are timed for the two scans
+CLOSING_MARKS = (57, 47, 37, 27, 17, 7)      # a pass starts this many minutes before the close
+
+
+def _close_of(now_et: dt.datetime):
+    d = now_et.date()
+    if not (cal.is_trading_day(d) if cal else d.weekday() < 5):
+        return None
+    return dt.datetime.combine(d, dt.time(13, 0) if (cal and cal.is_early_close(d)) else dt.time(16, 0), ET)
 
 
 def closing(now_et: dt.datetime) -> bool:
-    """The last CLOSING_MIN minutes of a session. The pre-close scan (35 minutes before the close) and the late check
-    (13 before) decide sells and buys at the close on these prices. Dec 23, 2026: with a pass every 10 minutes and
-    passes of 5 to 6 minutes, the late check read prices 17 minutes old and the pre-close scan had its prices 47
-    seconds before it started. Back to back, a scan at any moment reads prices at most two passes old (about 11
-    minutes)."""
-    d = now_et.date()
-    trading = cal.is_trading_day(d) if cal else d.weekday() < 5
-    if not trading:
-        return False
-    close = dt.datetime.combine(d, dt.time(13, 0) if (cal and cal.is_early_close(d)) else dt.time(16, 0), ET)
-    return close - dt.timedelta(minutes=CLOSING_MIN) <= now_et < close
+    """The last CLOSING_MIN minutes of a session. The pre-close scan (it starts about 34 minutes before the close, 39
+    on a half day) and the late check (about 8 before) decide sells and buys at the close on these prices."""
+    close = _close_of(now_et)
+    return close is not None and close - dt.timedelta(minutes=CLOSING_MIN) <= now_et < close
+
+
+def closing_sleep(now_et: dt.datetime) -> int | None:
+    """Seconds until the next pass of the closing window; None outside it.
+    Dec 23, 2026: with passes at one minute past every 10-minute mark the late check read prices 17 minutes old, and
+    the pre-close scan got its prices 47 seconds before it started. The load stays what it was (a pass every 10
+    minutes: Dec 24, the source refused a second quote session 8 minutes after the first, so this is no day to ask
+    twice as often); the passes are moved instead: starting 47 and 17 minutes before the close they are published,
+    5 to 6 minutes later, 7 and 3 minutes before the two scans read them (prices about 13 and 9 minutes old)."""
+    if not closing(now_et):
+        return None
+    close = _close_of(now_et)
+    for m in CLOSING_MARKS:
+        t = close - dt.timedelta(minutes=m)
+        if t > now_et + dt.timedelta(seconds=5):
+            return int((t - now_et).total_seconds())
+    return int((close - now_et).total_seconds()) + 60            # past the last one: a minute after the close
 
 
 def keep_running(now_et: dt.datetime) -> bool:
@@ -120,10 +138,16 @@ def in_night_session(now_et: dt.datetime) -> bool:
 
 if __name__ == "__main__":
     now = dt.datetime.now(ET)
-    if sys.argv[1:] == ["closing"]:      # exit 0 = the last minutes before the close (refresh back to back), 1 = not
+    if sys.argv[1:] == ["closing"]:      # exit 0 = the last hour before the close, 1 = not
         on = closing(now)
         print(f"{now:%Y-%m-%d %H:%M} ET: closing window {'on' if on else 'off'}")
         sys.exit(0 if on else 1)
+    if sys.argv[1:] == ["closing-sleep"]:   # prints the seconds to the next pass of the closing window; exit 1 outside it
+        secs = closing_sleep(now)
+        if secs is None:
+            sys.exit(1)
+        print(secs)
+        sys.exit(0)
     if sys.argv[1:] == ["night"]:        # exit 0 = the night session is on (take a snapshot), 1 = it is not
         on = in_night_session(now)
         print(f"{now:%Y-%m-%d %H:%M} ET: night session {'on' if on else 'off'}")
