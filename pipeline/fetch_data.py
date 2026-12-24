@@ -1363,7 +1363,30 @@ def mode_intraday(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt.
     log(f"intraday: {len(snap)} tickers")
 
 
-def mode_premarket(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt.datetime):
+def premarket_quote_rows(results: list, now_et: dt.datetime) -> tuple[list[dict], dict]:
+    """Quote replies -> pre-market rows: the pre-market price of every ticker whose pre-market trade is of this
+    morning (4:00 to 9:30 AM ET). The quote has one price, so the high and the low are that price. Also what was
+    seen: how many answered, how many had a trade of this morning, the market state the source reports."""
+    today, rows, states = now_et.date(), [], {}
+    for q in results or []:
+        st = str(q.get("marketState") or "?")
+        states[st] = states.get(st, 0) + 1
+        price, ts = q.get("preMarketPrice"), q.get("preMarketTime")
+        if price is None or ts is None or not q.get("symbol"):
+            continue
+        try:
+            t = dt.datetime.fromtimestamp(int(ts), now_et.tzinfo)
+            price = float(price)
+        except (TypeError, ValueError, OverflowError, OSError):
+            continue
+        if t.date() != today or not (dt.time(4, 0) <= t.time() < REGULAR_OPEN) or not price > 0:
+            continue
+        rows.append({"ticker": q["symbol"], "pm_last": round(price, 4), "pm_high": round(price, 4), "pm_low": round(price, 4),
+                     "pm_volume": 0, "asof": now_et.isoformat(timespec="minutes")})
+    return rows, {"answered": len(results or []), "with_trade_today": len(rows), "states": states}
+
+
+def mode_premarket(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt.datetime, quote_json=None):
     log("pre-market snapshot")
     import yfinance as yf
 
@@ -1423,14 +1446,41 @@ def mode_premarket(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt
                          "pm_volume": int(pd.to_numeric(g["volume"], errors="coerce").fillna(0).sum()),
                          "asof": now_et.isoformat(timespec="minutes")})
         time.sleep(1)
+    source = "bars"
+    if not rows and now_et.time() >= dt.time(4, 30):
+        # Dec 24, 2026: the 5-minute bars had nothing of the morning at 7:03 AM ET (newest bar: the evening before).
+        # The quote of each ticker carries its pre-market price and when it traded: a second way to the same fact.
+        try:
+            if quote_json is None:
+                from yfinance.data import YfData   # handles Yahoo's cookie and crumb
+
+                yd = YfData()
+
+                def quote_json(symbols):
+                    return yd.get_raw_json(QUOTE_URL, params={"symbols": ",".join(symbols), "formatted": "false"}, timeout=30)
+            syms, results = [t for t in tickers if not str(t).startswith("^")], []
+            for i in range(0, len(syms), NIGHT_QUOTE_BATCH):
+                try:
+                    js = quote_json(syms[i:i + NIGHT_QUOTE_BATCH])
+                    results += (((js or {}).get("quoteResponse") or {}).get("result")) or []
+                except Exception as e:
+                    errors.append(f"premarket quotes batch {i}: {e!r}"[:160])
+                time.sleep(0.5)
+            rows, diag["quotes"] = premarket_quote_rows(results, now_et)
+            if rows:
+                source = "quotes"
+        except Exception as e:
+            errors.append(f"premarket quotes: {e!r}"[:160])
     if rows:
         pd.DataFrame(rows).to_csv(out / "premarket.csv", index=False)
-        meta.update({"premarket_asof": now_et.isoformat(timespec="minutes"), "premarket_tickers": len(rows)})
-    meta["premarket_last"] = {"at": now_et.isoformat(timespec="minutes"), "rows": len(rows), "period": period, **diag}
+        meta.update({"premarket_asof": now_et.isoformat(timespec="minutes"), "premarket_tickers": len(rows),
+                     "premarket_source": source})
+    meta["premarket_last"] = {"at": now_et.isoformat(timespec="minutes"), "rows": len(rows), "period": period, "source": source, **diag}
     if not rows and now_et.time() >= dt.time(4, 30):
         errors.append(f"premarket: no bar of this morning in {diag['batches']} batches ({diag['empty']} came back empty; "
-                      f"newest bar seen {diag['newest_bar']}); premarket.csv is still from {meta.get('premarket_asof')}")
-    log(f"pre-market: {len(rows)} tickers ({period}; {json.dumps(diag)})")
+                      f"newest bar seen {diag['newest_bar']}) and no pre-market trade of today in the quotes "
+                      f"({json.dumps(diag.get('quotes'))}); premarket.csv is still from {meta.get('premarket_asof')}")
+    log(f"pre-market: {len(rows)} tickers ({source}; {period}; {json.dumps(diag)})")
 
 
 def mode_earnings(out: pathlib.Path, stocks: list[str], meta: dict, now_et: dt.datetime):

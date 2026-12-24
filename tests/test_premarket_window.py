@@ -21,7 +21,7 @@ def _bars(batch, days):
     return pd.DataFrame(rows)
 
 
-def _run(monkeypatch, tmp_path, answer):
+def _run(monkeypatch, tmp_path, answer, quotes=None):
     """`answer(period)` -> the days a request of that period has bars for."""
     asked = []
     fake = types.SimpleNamespace(download=lambda batch, period=None, **kw: (asked.append(period), (list(batch), answer(period)))[1])
@@ -30,7 +30,7 @@ def _run(monkeypatch, tmp_path, answer):
     monkeypatch.setattr(F.time, "sleep", lambda s: None)
     meta = {"premarket_asof": "2026-12-23T09:21-05:00"}
     F.errors.clear()
-    F.mode_premarket(tmp_path, TICKERS, meta, NOW)
+    F.mode_premarket(tmp_path, TICKERS, meta, NOW, quote_json=quotes or (lambda symbols: {"quoteResponse": {"result": []}}))
     return meta, asked
 
 
@@ -39,8 +39,9 @@ def test_a_normal_morning_is_one_window_and_this_mornings_bars_only(monkeypatch,
     out = pd.read_csv(tmp_path / "premarket.csv")
     assert asked == ["1d", "1d"] and len(out) == len(TICKERS) and not F.errors
     assert meta["premarket_asof"].startswith("2026-12-24T06:42") and meta["premarket_tickers"] == len(TICKERS)
-    assert meta["premarket_last"] == {"at": meta["premarket_asof"], "rows": len(TICKERS), "period": "1d", "batches": 2, "empty": 0,
-                                      "with_today": 2, "newest_bar": "2026-12-24 10:00:00"}
+    assert meta["premarket_last"] == {"at": meta["premarket_asof"], "rows": len(TICKERS), "period": "1d", "source": "bars",
+                                      "batches": 2, "empty": 0, "with_today": 2, "newest_bar": "2026-12-24 10:00:00"}
+    assert meta["premarket_source"] == "bars"
 
 
 def test_a_one_day_window_without_today_tries_five_days_once(monkeypatch, tmp_path):
@@ -59,4 +60,33 @@ def test_an_empty_morning_is_said(monkeypatch, tmp_path):
     F.errors.clear()
     meta, _ = _run(monkeypatch, tmp_path, lambda per: ["2026-12-23"])        # only yesterday's bars, whichever window
     assert "newest bar seen 2026-12-23 10:00:00" in F.errors[0] and meta["premarket_last"]["with_today"] == 0
+    F.errors.clear()
+
+
+def test_without_bars_the_quotes_pre_market_trade_is_used(monkeypatch, tmp_path):
+    """Dec 24, 2026, 7:03 AM ET: 39 batches, none empty, no bar of the morning (newest: 7:55 PM the evening before)."""
+    ts = lambda h, m, day=24: int(dt.datetime(2026, 12, day, h, m, tzinfo=K.ET).timestamp())
+
+    def quotes(symbols):
+        res = [{"symbol": s, "marketState": "PRE", "preMarketPrice": 10.0 + i, "preMarketTime": ts(6, 40)} for i, s in enumerate(symbols)]
+        res[0]["preMarketTime"] = ts(9, 20, 23)                       # a trade of yesterday morning is not this morning's
+        res[1].pop("preMarketPrice")
+        res[2]["preMarketTime"] = ts(3, 59)                           # before 4:00 AM
+        return {"quoteResponse": {"result": res}}
+
+    meta, asked = _run(monkeypatch, tmp_path, lambda per: ["2026-12-23"], quotes)
+    out = pd.read_csv(tmp_path / "premarket.csv")
+    assert len(out) == len(TICKERS) - 3 and not F.errors                  # one quote batch, three of it left out
+    assert meta["premarket_source"] == "quotes" and meta["premarket_asof"].startswith("2026-12-24T06:42")
+    q = meta["premarket_last"]["quotes"]
+    assert q == {"answered": len(TICKERS), "with_trade_today": len(TICKERS) - 3, "states": {"PRE": len(TICKERS)}}
+    row = out[out["ticker"] == TICKERS[3]].iloc[0]
+    assert row["pm_last"] == 13.0 and row["pm_high"] == 13.0 and row["pm_low"] == 13.0
+    # quotes without a trade of this morning either: nothing is written and it is said, with what the source reported
+    stale = lambda symbols: {"quoteResponse": {"result": [{"symbol": s, "marketState": "PREPRE", "preMarketPrice": 9.0,
+                                                           "preMarketTime": ts(9, 20, 23)} for s in symbols]}}
+    (tmp_path / "premarket.csv").unlink()
+    meta, _ = _run(monkeypatch, tmp_path, lambda per: ["2026-12-23"], stale)
+    assert not (tmp_path / "premarket.csv").exists() and "no pre-market trade of today in the quotes" in F.errors[0]
+    assert '"PREPRE"' in F.errors[0]
     F.errors.clear()
