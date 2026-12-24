@@ -1368,24 +1368,52 @@ def mode_premarket(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt
     import yfinance as yf
 
     rows = []
+    today = pd.Timestamp(now_et.date())
+    # Dec 24, 2026 (a half day): three passes between 6:18 and 6:52 AM ET wrote nothing and said nothing, each done in
+    # 85 seconds: every "1d" request came back without a bar of today, and an empty batch was skipped in silence. The
+    # pass now counts what it gets, tries a 5-day window once when the first batches have no bar of today (the filter
+    # below keeps this morning's bars only, so a wider window is safe), and says so in meta.json when it ends empty.
+    period, diag = "1d", {"batches": 0, "empty": 0, "with_today": 0, "newest_bar": None}
+
+    def fetch(batch, per):
+        df = yf.download(batch, period=per, interval="5m", prepost=True, group_by="ticker",
+                         threads=True, progress=False, auto_adjust=False, timeout=30)
+        return _long_from_yf(df, batch)
+
+    def has_today(lg):
+        return (not lg.empty) and bool((lg["date"].dt.normalize() == today).any())
+
     for i in range(0, len(tickers), BATCH):
         batch = [t for t in tickers[i:i + BATCH] if not t.startswith("^")]
+        lg = pd.DataFrame()
         for attempt in range(3):
             try:
-                df = yf.download(batch, period="1d", interval="5m", prepost=True, group_by="ticker",
-                                 threads=True, progress=False, auto_adjust=False, timeout=30)
-                lg = _long_from_yf(df, batch)
+                lg = fetch(batch, period)
                 break
             except Exception as e:
                 errors.append(f"premarket batch {i}: {e!r}"[:160])
                 lg = pd.DataFrame()
                 time.sleep(4 * (attempt + 1))
+        if i == 0 and period == "1d" and not has_today(lg):
+            try:                                             # the first batch has nothing of today: is a wider window different?
+                wide = fetch(batch, "5d")
+                if has_today(wide):
+                    period, lg = "5d", wide
+                    log("pre-market: the 1-day window has no bar of today, the 5-day window has: using it for this pass")
+            except Exception as e:
+                errors.append(f"premarket 5d probe: {e!r}"[:160])
+        diag["batches"] += 1
+        if not lg.empty:
+            nb = str(lg["date"].max())
+            diag["newest_bar"] = max(diag["newest_bar"] or nb, nb)
         if lg.empty:
+            diag["empty"] += 1
             continue
+        if has_today(lg):
+            diag["with_today"] += 1
         # _long_from_yf normalised timestamps to naive ET. Only this morning's bars before the open count: with a
         # night session, "1d" of extended-hours bars can begin the evening before (9:00 PM ET), and a ticker with
         # no trade yet today must not show yesterday's pre-market price as this morning's.
-        today = pd.Timestamp(now_et.date())
         for t, g in lg.groupby("ticker"):
             g = g[(g["date"].dt.normalize() == today) & (g["date"].dt.time < REGULAR_OPEN)]
             if g.empty:
@@ -1398,7 +1426,11 @@ def mode_premarket(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt
     if rows:
         pd.DataFrame(rows).to_csv(out / "premarket.csv", index=False)
         meta.update({"premarket_asof": now_et.isoformat(timespec="minutes"), "premarket_tickers": len(rows)})
-    log(f"pre-market: {len(rows)} tickers")
+    meta["premarket_last"] = {"at": now_et.isoformat(timespec="minutes"), "rows": len(rows), "period": period, **diag}
+    if not rows and now_et.time() >= dt.time(4, 30):
+        errors.append(f"premarket: no bar of this morning in {diag['batches']} batches ({diag['empty']} came back empty; "
+                      f"newest bar seen {diag['newest_bar']}); premarket.csv is still from {meta.get('premarket_asof')}")
+    log(f"pre-market: {len(rows)} tickers ({period}; {json.dumps(diag)})")
 
 
 def mode_earnings(out: pathlib.Path, stocks: list[str], meta: dict, now_et: dt.datetime):

@@ -1,0 +1,62 @@
+"""Dec 24, 2026 (a half day): three pre-market passes between 6:18 and 6:52 AM ET wrote nothing and said nothing: every
+"1d" request came back without a bar of that morning and an empty batch was skipped in silence. The pass now counts
+what it gets, tries a 5-day window once, and says so in meta.json when it ends empty. Made-up numbers only."""
+import datetime as dt
+import pathlib
+import sys
+import types
+
+import pandas as pd
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+from pipeline import fetch_data as F, keeper_window as K  # noqa: E402
+
+NOW = dt.datetime(2026, 12, 24, 6, 42, tzinfo=K.ET)
+TICKERS = [f"T{i:03d}" for i in range(F.BATCH + 10)]          # two batches
+
+
+def _bars(batch, days):
+    rows = [{"date": pd.Timestamp(f"{d} {hm}"), "ticker": t, "open": 10.0, "high": 10.5, "low": 9.5, "close": 10.2, "volume": 0}
+            for t in batch for d in days for hm in ("05:00", "06:30", "10:00")]
+    return pd.DataFrame(rows)
+
+
+def _run(monkeypatch, tmp_path, answer):
+    """`answer(period)` -> the days a request of that period has bars for."""
+    asked = []
+    fake = types.SimpleNamespace(download=lambda batch, period=None, **kw: (asked.append(period), (list(batch), answer(period)))[1])
+    monkeypatch.setitem(sys.modules, "yfinance", fake)
+    monkeypatch.setattr(F, "_long_from_yf", lambda df, batch: _bars(df[0], df[1]) if df[1] else pd.DataFrame())
+    monkeypatch.setattr(F.time, "sleep", lambda s: None)
+    meta = {"premarket_asof": "2026-12-23T09:21-05:00"}
+    F.errors.clear()
+    F.mode_premarket(tmp_path, TICKERS, meta, NOW)
+    return meta, asked
+
+
+def test_a_normal_morning_is_one_window_and_this_mornings_bars_only(monkeypatch, tmp_path):
+    meta, asked = _run(monkeypatch, tmp_path, lambda per: ["2026-12-23", "2026-12-24"])
+    out = pd.read_csv(tmp_path / "premarket.csv")
+    assert asked == ["1d", "1d"] and len(out) == len(TICKERS) and not F.errors
+    assert meta["premarket_asof"].startswith("2026-12-24T06:42") and meta["premarket_tickers"] == len(TICKERS)
+    assert meta["premarket_last"] == {"at": meta["premarket_asof"], "rows": len(TICKERS), "period": "1d", "batches": 2, "empty": 0,
+                                      "with_today": 2, "newest_bar": "2026-12-24 10:00:00"}
+
+
+def test_a_one_day_window_without_today_tries_five_days_once(monkeypatch, tmp_path):
+    meta, asked = _run(monkeypatch, tmp_path, lambda per: ["2026-12-23", "2026-12-24"] if per == "5d" else ["2026-12-23"])
+    assert asked == ["1d", "5d", "5d"]                              # the probe, then the rest of the pass on five days
+    assert len(pd.read_csv(tmp_path / "premarket.csv")) == len(TICKERS) and not F.errors
+    assert meta["premarket_last"]["period"] == "5d" and meta["premarket_asof"].startswith("2026-12-24")
+
+
+def test_an_empty_morning_is_said(monkeypatch, tmp_path):
+    meta, asked = _run(monkeypatch, tmp_path, lambda per: [])      # nothing comes back at all
+    assert asked == ["1d", "5d", "1d"] and not (tmp_path / "premarket.csv").exists()
+    assert meta["premarket_asof"] == "2026-12-23T09:21-05:00"      # the old stamp stays: the file is yesterday's
+    assert meta["premarket_last"]["rows"] == 0 and meta["premarket_last"]["empty"] == 2
+    assert F.errors and F.errors[0].startswith("premarket: no bar of this morning in 2 batches (2 came back empty; newest bar seen None)")
+    F.errors.clear()
+    meta, _ = _run(monkeypatch, tmp_path, lambda per: ["2026-12-23"])        # only yesterday's bars, whichever window
+    assert "newest bar seen 2026-12-23 10:00:00" in F.errors[0] and meta["premarket_last"]["with_today"] == 0
+    F.errors.clear()
