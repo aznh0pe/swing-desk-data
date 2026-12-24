@@ -142,7 +142,9 @@ def _clean(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return df
     df = df.dropna(subset=["close"]).copy()
-    df["date"] = pd.to_datetime(df["date"]).dt.normalize()
+    # one date type everywhere: a file read from CSV and a fresh download can carry different datetime units, and a
+    # merge on the nearest date refuses two units (Dec 23, 2026: the first dailyfix pass crashed on exactly that)
+    df["date"] = pd.to_datetime(df["date"]).dt.normalize().astype("datetime64[ns]")
     for c in ["open", "high", "low", "close"]:
         df[c] = df[c].astype(float).round(4)
     df["volume"] = pd.to_numeric(df["volume"], errors="coerce").fillna(0).round().astype("int64")
@@ -328,6 +330,8 @@ def _on_basis(add: pd.DataFrame, ref_from: pd.DataFrame, ref_to: pd.DataFrame) -
     the two downloads' closes on the nearest day both have (a dividend or split since re-adjusts a whole history)."""
     if add.empty or ref_from.empty or ref_to.empty:
         return add
+    add, ref_from, ref_to = (x.assign(date=pd.to_datetime(x["date"]).dt.normalize().astype("datetime64[ns]"))
+                             for x in (add, ref_from, ref_to))
     both = ref_from[["date", "ticker", "close"]].merge(ref_to[["date", "ticker", "close"]], on=["date", "ticker"],
                                                        suffixes=("_from", "_to"))
     both = both[(both["close_from"] > 0) & (both["close_to"] > 0)]
@@ -352,7 +356,7 @@ def keep_lost_bars(new: pd.DataFrame, old: pd.DataFrame) -> tuple[pd.DataFrame, 
     the download's own), and only trading days (a stray holiday bar is not kept alive)."""
     if new.empty or old is None or old.empty:
         return new, {}
-    old = _clean(old)
+    old, new = _clean(old), _clean(new)
     rng = new.groupby("ticker")["date"].agg(["min", "max"])
     lost = old.merge(new[["date", "ticker"]], on=["date", "ticker"], how="left", indicator=True)
     lost = lost[lost["_merge"] == "left_only"].drop(columns="_merge")

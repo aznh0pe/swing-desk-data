@@ -112,3 +112,27 @@ def test_the_missing_day_is_asked_for_again_and_cheaply(tmp_path):
     assert (out["date"] == GONE).sum() == len(TICKERS) and len(out) == len(bars())
     assert meta["daily_holes"] == [] and meta["daily_fix"]["added"] == len(TICKERS) and not F.errors
     assert F.plan_auto(at(19, 0), meta, tmp_path) == []
+
+
+def test_dates_of_any_unit_merge(tmp_path):
+    """Dec 23, 2026, 6:09 PM PT: the first dailyfix pass on GitHub crashed, "incompatible merge keys dtype('<M8[s]')
+    and dtype('<M8[us]')": the file's dates and the download's carried different datetime units."""
+    bars(skip={GONE}).to_csv(tmp_path / "daily.csv.gz", index=False, compression="gzip")
+
+    def has(tickers, **kw):                                        # a download whose dates come in seconds
+        b = bars(tickers=tickers)
+        b["date"] = pd.to_datetime(b["date"]).astype("datetime64[s]")
+        return b
+
+    meta = {}
+    F.errors.clear()
+    F.mode_dailyfix(tmp_path, TICKERS, meta, at(18, 0), download=has)
+    assert meta["daily_holes"] == [] and meta["daily_fix"]["added"] == len(TICKERS) and not F.errors
+    for unit_a, unit_b in (("s", "us"), ("us", "ns"), ("ns", "s")):
+        old, new = bars(days=DAYS[:-1]), bars(skip={GONE})
+        old["date"] = pd.to_datetime(old["date"]).astype(f"datetime64[{unit_a}]")
+        new["date"] = pd.to_datetime(new["date"]).astype(f"datetime64[{unit_b}]")
+        fixed, info = F.keep_lost_bars(new, old)
+        assert info["days"] == {GONE: len(TICKERS)} and F.missing_days(fixed) == []
+        add = old[old["date"] == pd.Timestamp(GONE)]
+        assert len(F._on_basis(add, old, new)) == len(TICKERS)
