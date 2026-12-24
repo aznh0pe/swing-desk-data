@@ -1345,22 +1345,80 @@ def mode_extvol(out: pathlib.Path, items: list[dict], meta: dict, now_et: dt.dat
     return True
 
 
-def mode_intraday(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt.datetime):
+INTRADAY_MIN_SHARE = 0.6      # today's bars for fewer tickers than this share: the rest is asked from the quotes
+
+
+def mode_intraday(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt.datetime, quote_json=None):
+    """Today's bar so far for every ticker. Dec 24, 2026: that morning the source's 5-minute bars had nothing of the
+    day for hours while its quotes were live. The pre-close scans decide on this file, so when the daily bars lack
+    today for most tickers during the session, the tickers without one take theirs from the quotes."""
     log("intraday snapshot")
     df, failed = yf_download(tickers, period="5d", interval="1d")
-    df = _clean(df)
-    if df.empty:
-        errors.append("intraday: no data")
-        return
     today = pd.Timestamp(now_et.date())
-    snap = df[df["date"] == today].copy()
+    cols = ["date", "ticker", "open", "high", "low", "close", "volume"]
+    df = _clean(df) if (df is not None and not df.empty) else pd.DataFrame(columns=cols)
+    snap = df[df["date"] == today].copy() if not df.empty else pd.DataFrame(columns=cols)
+    source = "bars"
+    if len(snap) < INTRADAY_MIN_SHARE * len(tickers) and now_et.time() >= dt.time(9, 35):
+        try:
+            have = set(snap["ticker"])
+            add = pd.DataFrame(intraday_quote_rows(yahoo_quotes([t for t in tickers if t not in have], quote_json), now_et))
+            if len(add):
+                source = "bars and quotes" if len(snap) else "quotes"
+                snap = _clean(pd.concat([snap[cols], add[cols]], ignore_index=True))
+        except Exception as e:
+            errors.append(f"intraday quotes: {e!r}"[:160])
     if snap.empty:
-        errors.append("intraday: no bar for today yet")
+        errors.append("intraday: no bar for today yet" + ("" if now_et.time() < dt.time(9, 35) else " (daily bars and quotes)"))
         return
     snap["asof"] = now_et.isoformat(timespec="minutes")
     snap.to_csv(out / "intraday.csv", index=False)
-    meta.update({"intraday_asof": now_et.isoformat(timespec="minutes"), "intraday_tickers": int(len(snap))})
-    log(f"intraday: {len(snap)} tickers")
+    meta.update({"intraday_asof": now_et.isoformat(timespec="minutes"), "intraday_tickers": int(len(snap)),
+                 "intraday_source": source})
+    log(f"intraday: {len(snap)} tickers ({source})")
+
+
+def yahoo_quotes(symbols: list[str], quote_json=None) -> list[dict]:
+    """The quote of every symbol (batches of NIGHT_QUOTE_BATCH). quote_json(symbols) -> reply: the tests' stand-in."""
+    if quote_json is None:
+        from yfinance.data import YfData   # handles Yahoo's cookie and crumb
+
+        yd = YfData()
+
+        def quote_json(symbols):
+            return yd.get_raw_json(QUOTE_URL, params={"symbols": ",".join(symbols), "formatted": "false"}, timeout=30)
+    results = []
+    for i in range(0, len(symbols), NIGHT_QUOTE_BATCH):
+        try:
+            js = quote_json(symbols[i:i + NIGHT_QUOTE_BATCH])
+            results += (((js or {}).get("quoteResponse") or {}).get("result")) or []
+        except Exception as e:
+            errors.append(f"quotes batch {i}: {e!r}"[:160])
+        time.sleep(0.5)
+    return results
+
+
+def intraday_quote_rows(results: list, now_et: dt.datetime) -> list[dict]:
+    """Quote replies -> today's bar so far for every ticker whose last regular trade is of today's session: the
+    quote's own open, day high, day low, last price and volume."""
+    today, rows = now_et.date(), []
+    for q in results or []:
+        ts, px = q.get("regularMarketTime"), q.get("regularMarketPrice")
+        if ts is None or px is None or not q.get("symbol"):
+            continue
+        try:
+            t = dt.datetime.fromtimestamp(int(ts), now_et.tzinfo)
+            px = float(px)
+            o = float(q.get("regularMarketOpen") or px)
+            h = max(float(q.get("regularMarketDayHigh") or px), px, o)
+            lo = min(float(q.get("regularMarketDayLow") or px), px, o)
+            v = int(float(q.get("regularMarketVolume") or 0))
+        except (TypeError, ValueError, OverflowError, OSError):
+            continue
+        if t.date() != today or t.time() < REGULAR_OPEN or not px > 0:
+            continue
+        rows.append({"date": pd.Timestamp(today), "ticker": q["symbol"], "open": o, "high": h, "low": lo, "close": px, "volume": v})
+    return rows
 
 
 def premarket_quote_rows(results: list, now_et: dt.datetime) -> tuple[list[dict], dict]:
@@ -1451,21 +1509,7 @@ def mode_premarket(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt
         # Dec 24, 2026: the 5-minute bars had nothing of the morning at 7:03 AM ET (newest bar: the evening before).
         # The quote of each ticker carries its pre-market price and when it traded: a second way to the same fact.
         try:
-            if quote_json is None:
-                from yfinance.data import YfData   # handles Yahoo's cookie and crumb
-
-                yd = YfData()
-
-                def quote_json(symbols):
-                    return yd.get_raw_json(QUOTE_URL, params={"symbols": ",".join(symbols), "formatted": "false"}, timeout=30)
-            syms, results = [t for t in tickers if not str(t).startswith("^")], []
-            for i in range(0, len(syms), NIGHT_QUOTE_BATCH):
-                try:
-                    js = quote_json(syms[i:i + NIGHT_QUOTE_BATCH])
-                    results += (((js or {}).get("quoteResponse") or {}).get("result")) or []
-                except Exception as e:
-                    errors.append(f"premarket quotes batch {i}: {e!r}"[:160])
-                time.sleep(0.5)
+            results = yahoo_quotes([t for t in tickers if not str(t).startswith("^")], quote_json)
             rows, diag["quotes"] = premarket_quote_rows(results, now_et)
             if rows:
                 source = "quotes"

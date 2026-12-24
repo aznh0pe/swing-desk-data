@@ -90,3 +90,52 @@ def test_without_bars_the_quotes_pre_market_trade_is_used(monkeypatch, tmp_path)
     assert not (tmp_path / "premarket.csv").exists() and "no pre-market trade of today in the quotes" in F.errors[0]
     assert '"PREPRE"' in F.errors[0]
     F.errors.clear()
+
+
+def test_the_intraday_snapshot_takes_the_quotes_when_the_bars_lack_today(monkeypatch, tmp_path):
+    """The pre-close scans decide on intraday.csv: it must not stay yesterday's because one kind of bar is late."""
+    now = dt.datetime(2026, 12, 24, 12, 21, tzinfo=K.ET)
+    ts = lambda h, m, day=24: int(dt.datetime(2026, 12, day, h, m, tzinfo=K.ET).timestamp())
+    tick = [f"T{i:03d}" for i in range(20)]
+
+    def daily(days):
+        return pd.DataFrame([{"date": d, "ticker": t, "open": 10.0, "high": 10.5, "low": 9.5, "close": 10.2, "volume": 1000}
+                             for d in days for t in tick])
+
+    asked = []
+
+    def quotes(symbols):
+        asked.append(list(symbols))
+        res = [{"symbol": s, "regularMarketPrice": 11.0, "regularMarketTime": ts(12, 19), "regularMarketOpen": 10.8,
+                "regularMarketDayHigh": 10.9, "regularMarketDayLow": 10.7, "regularMarketVolume": 5000} for s in symbols]
+        res[0]["regularMarketTime"] = ts(15, 59, 23)                  # last traded yesterday: not today's bar
+        return {"quoteResponse": {"result": res}}
+
+    monkeypatch.setattr(F.time, "sleep", lambda s: None)
+    # a normal pass: today's bars are there, the quotes are not asked
+    monkeypatch.setattr(F, "yf_download", lambda tickers, **kw: (daily(["2026-12-23", "2026-12-24"]), []))
+    meta = {}
+    F.errors.clear()
+    F.mode_intraday(tmp_path, tick, meta, now, quote_json=quotes)
+    assert asked == [] and meta["intraday_source"] == "bars" and meta["intraday_tickers"] == 20 and not F.errors
+    # the bars have nothing of today: the quotes give today's bar so far
+    monkeypatch.setattr(F, "yf_download", lambda tickers, **kw: (daily(["2026-12-22", "2026-12-23"]), []))
+    meta = {}
+    F.mode_intraday(tmp_path, tick, meta, now, quote_json=quotes)
+    out = pd.read_csv(tmp_path / "intraday.csv")
+    assert meta["intraday_source"] == "quotes" and len(out) == 19 and set(out["date"]) == {"2026-12-24"} and not F.errors
+    r = out[out["ticker"] == "T005"].iloc[0]
+    assert (r["open"], r["high"], r["low"], r["close"], r["volume"]) == (10.8, 11.0, 10.7, 11.0, 5000)     # the high holds the last price
+    assert r["asof"].startswith("2026-12-24T12:21")
+    # the download brings nothing at all: the quotes still do
+    monkeypatch.setattr(F, "yf_download", lambda tickers, **kw: (pd.DataFrame(), list(tickers)))
+    meta = {}
+    F.mode_intraday(tmp_path, tick, meta, now, quote_json=quotes)
+    assert meta["intraday_source"] == "quotes" and meta["intraday_tickers"] == 19 and not F.errors
+    monkeypatch.setattr(F, "yf_download", lambda tickers, **kw: (daily(["2026-12-22", "2026-12-23"]), []))
+    # neither has today: the file is left alone and it is said
+    before = (tmp_path / "intraday.csv").read_bytes()
+    meta = {}
+    F.mode_intraday(tmp_path, tick, meta, now, quote_json=lambda symbols: {"quoteResponse": {"result": []}})
+    assert (tmp_path / "intraday.csv").read_bytes() == before and F.errors == ["intraday: no bar for today yet (daily bars and quotes)"]
+    F.errors.clear()
