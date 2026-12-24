@@ -152,6 +152,28 @@ def _clean(df: pd.DataFrame) -> pd.DataFrame:
     return df.drop_duplicates(["date", "ticker"], keep="last").sort_values(["ticker", "date"])
 
 
+def whole_bars(df: pd.DataFrame, days=None) -> tuple[pd.DataFrame, int]:
+    """A bar holds its own open and close: the high is at least both, the low at most both. The source's bar of a
+    session that is running or has just closed breaks that for some tickers, because its range lags its open
+    (Dec 24, 2026: 822 of 2,252 bars eleven minutes after the open; Dec 23: 94 of 2,269 nine minutes before the close
+    and 87 of 2,267 in the first fetch after it; 6 of 8.2 million settled bars). The final bar keeps that open and
+    widens the range to hold it (94 of 94 on Dec 23), so the range is widened here the same way. The pre-close scans
+    read the day's low and high for stops and for where the close sits in the range. days: only bars of these dates
+    (a settled bar is left as the source gave it). Returns the bars and how many were widened."""
+    if df.empty:
+        return df, 0
+    m = df["high"].notna() & df["low"].notna()
+    if days is not None:
+        m &= df["date"].isin([pd.Timestamp(d) for d in days])
+    hi, lo = df[["open", "high", "close"]].max(axis=1), df[["open", "low", "close"]].min(axis=1)
+    up, down = m & (hi > df["high"]), m & (lo < df["low"])
+    if not (up | down).any():
+        return df, 0
+    df = df.copy()
+    df.loc[up, "high"], df.loc[down, "low"] = hi[up], lo[down]
+    return df, int((up | down).sum())
+
+
 # ----------------------------------------------------------------------------- regular-session guards
 # Overnight ("23/5") trading starts Sunday Dec 6, 2026: exchanges add a night session from 9:00 PM to 4:00 AM ET and
 # the consolidated tape's trade date rolls at 9:00 PM ET. The desk's rules are built on regular-session daily bars
@@ -522,7 +544,7 @@ def mode_settle(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt.da
     if got.empty:
         rec["skipped"] = "nothing fetched"
         return
-    new = got[got["date"].isin(days)]
+    new, rec["widened"] = whole_bars(got[got["date"].isin(days)])
     new = _on_basis(new, got[~got["date"].isin(days)], df)
     key = ["date", "ticker"]
     old = df[df["date"].isin(days)]
@@ -583,6 +605,10 @@ def mode_daily(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt.dat
             got = set(pd.concat(rec)["ticker"])
             failed = [t for t in failed if t not in got]
     new = _started_bars(_clean(new), now_et)
+    if not new.empty:
+        new, widened = whole_bars(new, days=sorted(new["date"].unique())[-SETTLE_DAYS:])
+        if not partial:
+            meta["daily_widened"] = widened
     old_p = out / "daily.csv.gz"
     old = pd.read_csv(old_p) if old_p.exists() else pd.DataFrame()
     have = set(new["ticker"]) if not new.empty else set()
@@ -1358,6 +1384,7 @@ def mode_intraday(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt.
     cols = ["date", "ticker", "open", "high", "low", "close", "volume"]
     df = _clean(df) if (df is not None and not df.empty) else pd.DataFrame(columns=cols)
     snap = df[df["date"] == today].copy() if not df.empty else pd.DataFrame(columns=cols)
+    snap, widened = whole_bars(snap)
     source = "bars"
     if len(snap) < INTRADAY_MIN_SHARE * len(tickers) and now_et.time() >= dt.time(9, 35):
         try:
@@ -1374,8 +1401,8 @@ def mode_intraday(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt.
     snap["asof"] = now_et.isoformat(timespec="minutes")
     snap.to_csv(out / "intraday.csv", index=False)
     meta.update({"intraday_asof": now_et.isoformat(timespec="minutes"), "intraday_tickers": int(len(snap)),
-                 "intraday_source": source})
-    log(f"intraday: {len(snap)} tickers ({source})")
+                 "intraday_source": source, "intraday_widened": widened})
+    log(f"intraday: {len(snap)} tickers ({source}); range widened to hold the open or the last price: {widened}")
 
 
 def yahoo_quotes(symbols: list[str], quote_json=None) -> list[dict]:
