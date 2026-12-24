@@ -289,6 +289,181 @@ def mode_sessioncheck(out: pathlib.Path, tickers: list[str], meta: dict, now_et:
 
 # ----------------------------------------------------------------------------- modes
 
+# ----------------------------------------------------------------------------- a trading day missing from the bars
+# Dec 23, 2026: the post-close download came back without Tuesday Dec 22 for 2,265 of 2,270 tickers, and the file was
+# written as it came: the bars the last file had for that day were thrown away with it. Every reader then took Monday
+# for "the prior day". Three guards:
+#   1. a finished trading day's bar that the last file had is never lost to a download that lacks it (keep_lost_bars);
+#   2. a trading day missing from the file is asked for again by itself, cheaply, until the source has it
+#      (mode_dailyfix, planned by plan_auto about once an hour);
+#   3. what is still missing is said in meta.json (daily_holes) and in errors, so it is never a silent "ok".
+HOLE_SHARE = 0.5              # a trading day with under half the tickers of the days around it is missing
+HOLE_LOOKBACK = 30            # looked for in the newest sessions only: that is where a download's gap lands and matters
+DAILYFIX_EVERY_MIN = 50       # the next try for the same missing days waits this long
+DAILYFIX_MAX_TRIES = 30
+
+
+def _is_trading(day) -> bool:
+    d = pd.Timestamp(day).date()
+    return cal.is_trading_day(d) if cal else d.weekday() < 5
+
+
+def missing_days(df: pd.DataFrame) -> list[str]:
+    """Trading days among the newest HOLE_LOOKBACK of the bars' range that under half of the usual tickers have a bar
+    for. The newest day is left to the coverage check: a day still filling in is not a missing day."""
+    if df is None or df.empty:
+        return []
+    dates = pd.to_datetime(df["date"]).dt.normalize()
+    cnt = df.groupby(dates)["ticker"].nunique()
+    if len(cnt) < 6:
+        return []
+    days = pd.DatetimeIndex([x for x in pd.date_range(cnt.index.min(), cnt.index.max(), freq="D") if _is_trading(x)])
+    full = cnt.reindex(days, fill_value=0)
+    typical = full.rolling(21, center=True, min_periods=5).median()
+    return [str(d.date()) for d in days[1:-1][-HOLE_LOOKBACK:] if typical[d] > 0 and full[d] < HOLE_SHARE * typical[d]]
+
+
+def _on_basis(add: pd.DataFrame, ref_from: pd.DataFrame, ref_to: pd.DataFrame) -> pd.DataFrame:
+    """`add` (bars from one download) put on the price basis of another: each ticker's bars are scaled by the ratio of
+    the two downloads' closes on the nearest day both have (a dividend or split since re-adjusts a whole history)."""
+    if add.empty or ref_from.empty or ref_to.empty:
+        return add
+    both = ref_from[["date", "ticker", "close"]].merge(ref_to[["date", "ticker", "close"]], on=["date", "ticker"],
+                                                       suffixes=("_from", "_to"))
+    both = both[(both["close_from"] > 0) & (both["close_to"] > 0)]
+    if both.empty:
+        return add
+    both["r"] = both["close_to"] / both["close_from"]
+    both = both.sort_values("date")
+    a = add.sort_values("date")
+    near = pd.merge_asof(a, both[["date", "ticker", "r"]], on="date", by="ticker", direction="nearest")
+    r = near["r"].fillna(1.0)
+    r = r.where((r - 1).abs() > 1e-4, 1.0)
+    for c in ("open", "high", "low", "close"):
+        near[c] = (near[c] * r).round(4)
+    big = (r - 1).abs() > 0.2                               # a split: the share count moved the other way
+    near.loc[big, "volume"] = (near.loc[big, "volume"] / r[big]).round().astype("int64")
+    return near.drop(columns="r")
+
+
+def keep_lost_bars(new: pd.DataFrame, old: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
+    """The download with every finished trading day's bar that the last file had and it lacks put back. Only days
+    before a ticker's newest downloaded bar and inside the download's range count (an older bar ages out, the newest is
+    the download's own), and only trading days (a stray holiday bar is not kept alive)."""
+    if new.empty or old is None or old.empty:
+        return new, {}
+    old = _clean(old)
+    rng = new.groupby("ticker")["date"].agg(["min", "max"])
+    lost = old.merge(new[["date", "ticker"]], on=["date", "ticker"], how="left", indicator=True)
+    lost = lost[lost["_merge"] == "left_only"].drop(columns="_merge")
+    lost = lost[lost["ticker"].isin(rng.index)]
+    if lost.empty:
+        return new, {}
+    lo, hi = lost["ticker"].map(rng["min"]), lost["ticker"].map(rng["max"])
+    lost = lost[(lost["date"] > lo) & (lost["date"] < hi)]
+    trading = {d: _is_trading(d) for d in lost["date"].unique()}
+    lost = lost[lost["date"].map(trading)]
+    if lost.empty:
+        return new, {}
+    lost = _on_basis(lost, old, new)
+    by_day = lost.groupby(lost["date"].dt.strftime("%Y-%m-%d"))["ticker"].count()
+    info = {"rows": int(len(lost)), "days": {d: int(n) for d, n in by_day.sort_values(ascending=False).head(5).items()}}
+    log(f"daily: kept {len(lost)} bars the download lacked ({info['days']})")
+    return _clean(pd.concat([new, lost[new.columns]], ignore_index=True)), info
+
+
+def yf_quick(tickers: list[str], **kw) -> pd.DataFrame:
+    """One request per batch and no ticker-by-ticker retries: a repair must stay cheap when the source lacks the day."""
+    import yfinance as yf
+
+    frames = []
+    for i in range(0, len(tickers), BATCH):
+        batch = tickers[i:i + BATCH]
+        try:
+            got = _long_from_yf(yf.download(batch, group_by="ticker", threads=True, progress=False, auto_adjust=True,
+                                            timeout=30, **kw), batch)
+            if not got.empty:
+                frames.append(got)
+        except Exception as e:
+            errors.append(f"yf quick batch {i}: {e!r}"[:200])
+        time.sleep(0.5)
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+
+
+def dailyfix_due(out: pathlib.Path, meta: dict, now_et: dt.datetime) -> bool:
+    """A trading day is missing from the daily file and the last try for it was long enough ago."""
+    p = out / "daily.csv.gz"
+    if not p.exists():
+        return False
+    try:
+        days = missing_days(pd.read_csv(p, usecols=["date", "ticker"]))
+    except Exception:
+        return False
+    if not days:
+        return False
+    fix = meta.get("daily_fix") or {}
+    if fix.get("days") == days:
+        if int(fix.get("tries") or 0) >= DAILYFIX_MAX_TRIES:
+            return False
+        try:
+            last = dt.datetime.fromisoformat(fix["last_utc"])
+            if (now_et.astimezone(dt.timezone.utc) - last).total_seconds() < DAILYFIX_EVERY_MIN * 60:
+                return False
+        except Exception:
+            pass
+    return True
+
+
+def mode_dailyfix(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt.datetime, download=None):
+    """Ask the source again for the trading days missing from the daily file, those days only. A handful of liquid
+    tickers go first: when they do not have the day either, the full list is not asked."""
+    p = out / "daily.csv.gz"
+    if not p.exists():
+        return
+    df = _clean(pd.read_csv(p))
+    days = missing_days(df)
+    prev = meta.get("daily_fix") or {}
+    meta["daily_fix"] = {"days": days, "tries": (int(prev.get("tries") or 0) + 1) if prev.get("days") == days else 1,
+                         "last_utc": now_et.astimezone(dt.timezone.utc).isoformat(timespec="seconds")}
+    if not days:
+        meta["daily_holes"] = []
+        return
+    dl = download or yf_quick
+    have_t = set(tickers)
+    probe_t = [t for t in CHECK_TICKERS if t in have_t] or tickers[:30]
+    added = 0
+    for day in days:
+        d0 = pd.Timestamp(day)
+        win = {"start": (d0 - pd.Timedelta(days=6)).date().isoformat(), "end": (d0 + pd.Timedelta(days=6)).date().isoformat(),
+               "interval": "1d"}
+        probe = _clean(dl(probe_t, **win))
+        n_probe = 0 if probe.empty else int(probe[probe["date"] == d0]["ticker"].nunique())
+        if n_probe < 0.5 * len(probe_t):
+            log(f"dailyfix: the source still has no bar for {day} ({n_probe} of {len(probe_t)} probe tickers)")
+            continue
+        got = _started_bars(_clean(dl(tickers, **win)), now_et)
+        if got.empty:
+            continue
+        there = set(df.loc[df["date"] == d0, "ticker"])
+        add = got[(got["date"] == d0) & ~got["ticker"].isin(there)]
+        add = _on_basis(add, got[got["date"] != d0], df)
+        if len(add):
+            df = _clean(pd.concat([df, add[df.columns]], ignore_index=True))
+            added += len(add)
+            log(f"dailyfix: {day}: {len(add)} bars added")
+    if added:
+        df.to_csv(p, index=False, compression="gzip")
+        meta["daily_fix"]["added"] = int(added)
+        meta["daily_updated_utc"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    left = missing_days(df)
+    meta["daily_holes"] = left
+    if left:
+        errors.append(f"daily: no bars for the trading day(s) {', '.join(left)} (try {meta['daily_fix']['tries']}); "
+                      "the engine rebuilds them from the session data until the source has them")
+    else:
+        meta["daily_fix"]["fixed_utc"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+
 def mode_daily(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt.datetime,
                all_tickers: list[str] | None = None):
     """Daily bars for `tickers`. With all_tickers, `tickers` is a subset being added (new universe members):
@@ -332,10 +507,16 @@ def mode_daily(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt.dat
         meta["daily_status"] = "kept_previous"
         return
     if not old.empty:
+        new, kept = keep_lost_bars(new, old)              # Dec 23, 2026: a download without Dec 22 cost the file that day
+        if kept:
+            meta["daily_kept_bars"] = {**kept, "at_utc": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
         keep = old[old["ticker"].isin(set(tickers) - have)]
         if len(keep):
             new = pd.concat([new, _clean(keep)], ignore_index=True)
     new.to_csv(old_p, index=False, compression="gzip")
+    meta["daily_holes"] = missing_days(new)
+    if meta["daily_holes"]:
+        errors.append(f"daily: no bars for the trading day(s) {', '.join(meta['daily_holes'])}; asking for them again")
     last = new["date"].max()
     meta.update({"daily_last_date": str(pd.Timestamp(last).date()), "daily_tickers": int(new["ticker"].nunique()),
                  "daily_failed": failed[:50], "daily_status": "ok" if coverage >= 0.9 else "partial",
@@ -1208,6 +1389,9 @@ def plan_auto(now_et: dt.datetime, meta: dict, out: pathlib.Path) -> list[str]:
         exp = cal.prev_trading_day(d)
         if meta["daily_last_date"] < str(exp):
             modes.append("daily")
+    # a trading day missing from the daily file is asked for again, by itself (Dec 23, 2026)
+    if "daily" not in modes and "history" not in modes and dailyfix_due(out, meta, now_et):
+        modes.append("dailyfix")
     # the sessions summary (23/5 timing study) never runs in the pass that publishes the day's final bars
     if sessions_due(now_et, meta) and "daily" not in modes and "history" not in modes:
         modes.append("sessions")
@@ -1302,6 +1486,7 @@ def main():
     for m in modes:
         try:
             {"daily": lambda: mode_daily(out, tickers, meta, now_et),
+             "dailyfix": lambda: mode_dailyfix(out, tickers, meta, now_et),
              "intraday": lambda: mode_intraday(out, tickers, meta, now_et),
              "premarket": lambda: mode_premarket(out, tickers, meta, now_et),
              "earnings": lambda: mode_earnings(out, stocks, meta, now_et),
