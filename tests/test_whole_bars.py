@@ -70,6 +70,20 @@ def test_the_intraday_snapshot_holds_its_open(monkeypatch, tmp_path):
     assert (out["low"] <= out[["open", "close"]].min(axis=1)).all() and (out["high"] >= out[["open", "close"]].max(axis=1)).all()
 
 
+def test_early_in_the_session_the_open_is_not_firm_and_the_range_is_left_alone(monkeypatch, tmp_path):
+    """Dec 24, 2026: between 9:41 and 9:56 AM ET the source changed the open of 961 of 2,252 tickers, and most opens
+    that sat outside the range at 9:41 came back inside it. Widening to such an open would invent a low or a high."""
+    monkeypatch.setattr(F, "yf_download", lambda tickers, **kw: (lagging(bars(days=[PRIOR, NEWEST]), NEWEST), []))
+    for hh, mm, firm in ((9, 41, False), (10, 14, False), (10, 15, True), (12, 17, True)):
+        meta = {}
+        F.errors.clear()
+        F.mode_intraday(tmp_path, TICKERS, meta, dt.datetime(2026, 12, 23, hh, mm, tzinfo=ET))
+        out = pd.read_csv(tmp_path / "intraday.csv")
+        assert row(out, NEWEST, "T01")["low"] == (10.1 if firm else 10.5), (hh, mm)
+        assert row(out, NEWEST, "T02")["high"] == (13.2 if firm else 12.5), (hh, mm)
+        assert meta["intraday_widened"] == (3 if firm else None) and not F.errors
+
+
 def test_the_first_fetch_of_a_day_holds_its_open_and_settled_days_are_left_alone(monkeypatch, tmp_path):
     monkeypatch.setattr(F, "yf_download", lambda tickers, **kw: (lagging(lagging(bars(), NEWEST), OLDER), []))
     monkeypatch.setattr(F, "session_check", lambda *a, **k: None)

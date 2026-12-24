@@ -1372,6 +1372,12 @@ def mode_extvol(out: pathlib.Path, items: list[dict], meta: dict, now_et: dt.dat
 
 
 INTRADAY_MIN_SHARE = 0.6      # today's bars for fewer tickers than this share: the rest is asked from the quotes
+# Minutes after the regular open before a running session's open is taken as firm. Dec 24, 2026: between the passes of
+# 9:41 and 9:56 AM ET the source changed the open of 961 of 2,252 tickers (384 by over 1%), and of the 822 bars whose
+# open sat outside the range at 9:41, 718 got another open by 9:56, 558 of them inside the range they already had: that
+# early the open is the wrong half, so the range is not widened to it. Late in the session it is the other way round
+# (Dec 23, 3:51 PM: the settled bar kept the open in 94 of 94), see whole_bars.
+OPEN_FIRM_MIN = 45
 
 
 def mode_intraday(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt.datetime, quote_json=None):
@@ -1384,7 +1390,9 @@ def mode_intraday(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt.
     cols = ["date", "ticker", "open", "high", "low", "close", "volume"]
     df = _clean(df) if (df is not None and not df.empty) else pd.DataFrame(columns=cols)
     snap = df[df["date"] == today].copy() if not df.empty else pd.DataFrame(columns=cols)
-    snap, widened = whole_bars(snap)
+    # the open is firm only a while into the session (OPEN_FIRM_MIN): before that the range is the better half
+    firm = now_et >= dt.datetime.combine(now_et.date(), REGULAR_OPEN, now_et.tzinfo) + dt.timedelta(minutes=OPEN_FIRM_MIN)
+    snap, widened = whole_bars(snap) if firm else (snap, None)
     source = "bars"
     if len(snap) < INTRADAY_MIN_SHARE * len(tickers) and now_et.time() >= dt.time(9, 35):
         try:
@@ -1402,7 +1410,8 @@ def mode_intraday(out: pathlib.Path, tickers: list[str], meta: dict, now_et: dt.
     snap.to_csv(out / "intraday.csv", index=False)
     meta.update({"intraday_asof": now_et.isoformat(timespec="minutes"), "intraday_tickers": int(len(snap)),
                  "intraday_source": source, "intraday_widened": widened})
-    log(f"intraday: {len(snap)} tickers ({source}); range widened to hold the open or the last price: {widened}")
+    log(f"intraday: {len(snap)} tickers ({source}); range widened to hold the open or the last price: "
+        f"{'not yet, the open is not firm' if widened is None else widened}")
 
 
 def yahoo_quotes(symbols: list[str], quote_json=None) -> list[dict]:
