@@ -136,3 +136,6 @@ def test_dates_of_any_unit_merge(tmp_path):
         assert info["days"] == {GONE: len(TICKERS)} and F.missing_days(fixed) == []
         add = old[old["date"] == pd.Timestamp(GONE)]
         assert len(F._on_basis(add, old, new)) == len(TICKERS)
+        # the bars to add in one unit, both references in another: the case the nearest-date merge refused
+        ref = old.assign(date=pd.to_datetime(old["date"]).astype(f"datetime64[{unit_b}]"))
+        assert len(F._on_basis(add, ref, ref)) == len(TICKERS)
