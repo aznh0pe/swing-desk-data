@@ -1387,13 +1387,28 @@ def yahoo_quotes(symbols: list[str], quote_json=None) -> list[dict]:
 
         def quote_json(symbols):
             return yd.get_raw_json(QUOTE_URL, params={"symbols": ",".join(symbols), "formatted": "false"}, timeout=30)
-    results = []
+    # Dec 24, 2026: eight minutes after a pass in which all 16 batches answered, every batch of the next pass was
+    # refused (HTTP 401: the service did not accept that process's session). A refusal is tried once more after a
+    # pause; when the first batch is refused twice the pass stops asking (15 more refusals help nobody) and says so
+    # once: the next pass, ten minutes on, starts a new session.
+    results, refused = [], 0
     for i in range(0, len(symbols), NIGHT_QUOTE_BATCH):
-        try:
-            js = quote_json(symbols[i:i + NIGHT_QUOTE_BATCH])
-            results += (((js or {}).get("quoteResponse") or {}).get("result")) or []
-        except Exception as e:
-            errors.append(f"quotes batch {i}: {e!r}"[:160])
+        js, last = None, None
+        for attempt in range(2):
+            try:
+                js = quote_json(symbols[i:i + NIGHT_QUOTE_BATCH])
+                break
+            except Exception as e:
+                last = e
+                time.sleep(6)
+        if js is None:
+            refused += 1
+            if i == 0 or refused >= 3:
+                errors.append(f"quotes: refused twice at batch {i} ({last!r}); not asking further in this pass"[:200])
+                break
+            errors.append(f"quotes batch {i}: {last!r}"[:160])
+            continue
+        results += (((js or {}).get("quoteResponse") or {}).get("result")) or []
         time.sleep(0.5)
     return results
 

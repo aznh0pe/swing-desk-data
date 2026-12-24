@@ -139,3 +139,29 @@ def test_the_intraday_snapshot_takes_the_quotes_when_the_bars_lack_today(monkeyp
     F.mode_intraday(tmp_path, tick, meta, now, quote_json=lambda symbols: {"quoteResponse": {"result": []}})
     assert (tmp_path / "intraday.csv").read_bytes() == before and F.errors == ["intraday: no bar for today yet (daily bars and quotes)"]
     F.errors.clear()
+
+
+def test_a_refused_quote_session_is_tried_once_more_and_then_left(monkeypatch):
+    """Dec 24, 2026, 7:21 AM ET: all 16 quote batches of one pass answered HTTP 401, eight minutes after a pass in which
+    all 16 had answered."""
+    monkeypatch.setattr(F.time, "sleep", lambda s: None)
+    syms = [f"T{i:04d}" for i in range(F.NIGHT_QUOTE_BATCH * 4)]
+    calls = []
+
+    def refused(symbols):
+        calls.append(symbols[0])
+        raise RuntimeError("HTTP Error 401: ")
+
+    F.errors.clear()
+    assert F.yahoo_quotes(syms, refused) == [] and calls == ["T0000", "T0000"]          # two tries, then no more batches
+    assert len(F.errors) == 1 and F.errors[0].startswith("quotes: refused twice at batch 0 (RuntimeError('HTTP Error 401: '))")
+    F.errors.clear()
+    calls.clear()
+
+    def once(symbols):                                                              # the first try of each batch fails
+        calls.append(symbols[0])
+        if calls.count(symbols[0]) == 1:
+            raise RuntimeError("HTTP Error 401: ")
+        return {"quoteResponse": {"result": [{"symbol": s} for s in symbols]}}
+
+    assert len(F.yahoo_quotes(syms, once)) == len(syms) and len(calls) == 8 and not F.errors
