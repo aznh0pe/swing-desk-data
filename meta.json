@@ -1,0 +1,670 @@
+{
+ "history_asof": "2026-12-26T13:09-05:00",
+ "history_tickers": 2290,
+ "history_failed": [],
+ "daily_last_date": "2026-12-24",
+ "daily_tickers": 2290,
+ "daily_failed": [],
+ "daily_status": "ok",
+ "daily_updated_utc": "2026-12-24T18:52:43+00:00",
+ "daily_final_for": "2026-12-24",
+ "earnings_asof": "2026-12-25T17:13-05:00",
+ "earnings_source": "yahoo",
+ "earnings_count": 2113,
+ "generated_utc": "2026-12-26T18:13:12+00:00",
+ "generated_et": "2026-12-26T13:09-05:00",
+ "modes_run": [
+  "history"
+ ],
+ "universe": 2290,
+ "errors": [],
+ "version": 1,
+ "premarket_asof": "2026-12-24T09:21-05:00",
+ "premarket_tickers": 1061,
+ "intraday_asof": "2026-12-24T12:53-05:00",
+ "intraday_tickers": 2271,
+ "universe_built": "2026-12-26",
+ "universe_mode": "wide",
+ "universe_stats": {
+  "mode": "wide",
+  "source": "nasdaq-screener",
+  "rows": 5526,
+  "ext": 1601,
+  "trending": 0,
+  "trending_tickers": [],
+  "added": 0,
+  "dropped": 0
+ },
+ "universe_added": [],
+ "universe_dropped": [],
+ "daily_added": [
+  "BEP"
+ ],
+ "daily_added_n": 1,
+ "session_check": {
+  "day": "2026-12-24",
+  "checked": 26,
+  "flagged": [],
+  "worst_pct": 0.0,
+  "status": "ok"
+ },
+ "session_check_history": [
+  {
+   "day": "2026-10-30",
+   "checked": 26,
+   "flagged": [
+    "AAPL",
+    "PLTR"
+   ],
+   "worst_pct": 2.34,
+   "status": "ok"
+  },
+  {
+   "day": "2026-11-02",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-11-03",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-11-04",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-11-05",
+   "checked": 26,
+   "flagged": [
+    "AMD",
+    "TSLA"
+   ],
+   "worst_pct": 1.04,
+   "status": "ok"
+  },
+  {
+   "day": "2026-11-06",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-11-09",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-11-10",
+   "checked": 26,
+   "flagged": [
+    "AMD"
+   ],
+   "worst_pct": 1.05,
+   "status": "ok"
+  },
+  {
+   "day": "2026-11-11",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-11-12",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-11-13",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-11-16",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-11-17",
+   "checked": 26,
+   "flagged": [
+    "AVGO",
+    "NVDA"
+   ],
+   "worst_pct": 0.66,
+   "status": "ok"
+  },
+  {
+   "day": "2026-11-18",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-11-19",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-11-20",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-11-23",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-11-24",
+   "checked": 26,
+   "flagged": [
+    "QQQ"
+   ],
+   "worst_pct": 0.7,
+   "status": "ok"
+  },
+  {
+   "day": "2026-11-25",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-11-27",
+   "checked": 26,
+   "flagged": [
+    "XLK"
+   ],
+   "worst_pct": 0.57,
+   "status": "ok"
+  },
+  {
+   "day": "2026-11-30",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-12-01",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-12-02",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-12-03",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-12-04",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-12-07",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-12-08",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-12-09",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-12-10",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-12-11",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-12-14",
+   "checked": 26,
+   "flagged": [
+    "TSLA"
+   ],
+   "worst_pct": 1.84,
+   "status": "ok"
+  },
+  {
+   "day": "2026-12-15",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-12-16",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-12-17",
+   "checked": 26,
+   "flagged": [
+    "NVDA"
+   ],
+   "worst_pct": 0.9,
+   "status": "ok"
+  },
+  {
+   "day": "2026-12-18",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-12-21",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-12-22",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-12-23",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  },
+  {
+   "day": "2026-12-24",
+   "checked": 26,
+   "flagged": [],
+   "worst_pct": 0.0,
+   "status": "ok"
+  }
+ ],
+ "sessions_asof": "2026-12-24T13:31-05:00",
+ "sessions_for": "2026-12-24",
+ "sessions_months": [
+  "2026-10",
+  "2026-11",
+  "2026-12"
+ ],
+ "sessions_backfilled": true,
+ "sessions_tickers": 2272,
+ "sessions_failed": 3,
+ "sessions_night_rows": 27287,
+ "sessions_night_last": "2026-12-24",
+ "sessions_failed_tickers": [
+  "BSCQ",
+  "IBTG",
+  "MKTX"
+ ],
+ "sessions_stale": 14,
+ "night_asof": "2026-12-24T03:34-05:00",
+ "night_for": "2026-12-24",
+ "night_trades_now": 425,
+ "night_tickers": 963,
+ "night_rows": 963,
+ "night_quotes_failed": 0,
+ "night_fields": [],
+ "night_source": "Nasdaq quote service (watchlist): each ticker's last price every half hour; a night trade is a change from its previous reading (no volume); Yahoo quotes where Nasdaq has none",
+ "night_errors": [],
+ "night_quotes": 2276,
+ "night_hits": {},
+ "night_probe": {
+  "AAPL": {
+   "marketState": "PREPRE",
+   "postMarketTime": "2026-12-23T19:59 342.42",
+   "regularMarketTime": "2026-12-23T16:00 342.43"
+  },
+  "NVDA": {
+   "marketState": "PREPRE",
+   "postMarketTime": "2026-12-23T19:59 139.545",
+   "regularMarketTime": "2026-12-23T16:00 140.81"
+  },
+  "TSLA": {
+   "marketState": "PREPRE",
+   "postMarketTime": "2026-12-23T19:59 393.5531",
+   "regularMarketTime": "2026-12-23T16:00 394.02"
+  },
+  "SPY": {
+   "marketState": "PREPRE",
+   "postMarketTime": "2026-12-23T19:59 734.47",
+   "regularMarketTime": "2026-12-23T16:00 734.44"
+  },
+  "QQQ": {
+   "marketState": "PREPRE",
+   "postMarketTime": "2026-12-23T19:59 676.0785",
+   "regularMarketTime": "2026-12-23T16:00 677.26"
+  }
+ },
+ "night_nasdaq_probe": {
+  "AAPL": {
+   "status": 200,
+   "marketStatus": "Global Trading Session",
+   "last": "$348.34",
+   "time": "Dec 8, 2026 1:03 AM ET",
+   "realtime": true,
+   "keys": [
+    "assetClass",
+    "companyName",
+    "exchange",
+    "gtEnabled",
+    "isHeld",
+    "isNasdaq100",
+    "isNasdaqListed",
+    "keyStats",
+    "marketStatus",
+    "notifications",
+    "primaryData",
+    "secondaryData",
+    "stockType",
+    "symbol"
+   ]
+  },
+  "NVDA": {
+   "status": 200,
+   "marketStatus": "Global Trading Session",
+   "last": "$133.38",
+   "time": "Dec 8, 2026 1:03 AM ET",
+   "realtime": true,
+   "keys": [
+    "assetClass",
+    "companyName",
+    "exchange",
+    "gtEnabled",
+    "isHeld",
+    "isNasdaq100",
+    "isNasdaqListed",
+    "keyStats",
+    "marketStatus",
+    "notifications",
+    "primaryData",
+    "secondaryData",
+    "stockType",
+    "symbol"
+   ]
+  },
+  "TSLA": {
+   "status": 200,
+   "marketStatus": "Global Trading Session",
+   "last": "$368.94",
+   "time": "Dec 8, 2026 1:03 AM ET",
+   "realtime": true,
+   "keys": [
+    "assetClass",
+    "companyName",
+    "exchange",
+    "gtEnabled",
+    "isHeld",
+    "isNasdaq100",
+    "isNasdaqListed",
+    "keyStats",
+    "marketStatus",
+    "notifications",
+    "primaryData",
+    "secondaryData",
+    "stockType",
+    "symbol"
+   ]
+  },
+  "SPY": {
+   "status": 200,
+   "marketStatus": "Global Trading Session",
+   "last": "$723.65",
+   "time": "Dec 8, 2026 1:03 AM ET",
+   "realtime": true,
+   "keys": [
+    "assetClass",
+    "companyName",
+    "exchange",
+    "gtEnabled",
+    "isHeld",
+    "isNasdaq100",
+    "isNasdaqListed",
+    "keyStats",
+    "marketStatus",
+    "notifications",
+    "primaryData",
+    "secondaryData",
+    "stockType",
+    "symbol"
+   ]
+  },
+  "QQQ": {
+   "status": 200,
+   "marketStatus": "Global Trading Session",
+   "last": "$649.1818",
+   "time": "Dec 8, 2026 1:03 AM ET",
+   "realtime": true,
+   "keys": [
+    "assetClass",
+    "companyName",
+    "exchange",
+    "gtEnabled",
+    "isHeld",
+    "isNasdaq100",
+    "isNasdaqListed",
+    "keyStats",
+    "marketStatus",
+    "notifications",
+    "primaryData",
+    "secondaryData",
+    "stockType",
+    "symbol"
+   ]
+  },
+  "_watchlist": {
+   "status": 200,
+   "rows": 5,
+   "first": {
+    "symbol": "AAPL",
+    "companyName": "Apple Inc. Common Stock",
+    "lastSalePrice": "$348.34",
+    "netChange": "-1.12",
+    "percentageChange": "-0.32%",
+    "deltaIndicator": "down",
+    "lastTradeTimestamp": "Dec 8, 2026 1:03 AM ET",
+    "lastTradeTimestampDateTime": "2026-12-08T01:03:59.6172925-05:00",
+    "volume": "30,017,583",
+    "assetClass": "STOCKS",
+    "previousClosePrice": 345.87,
+    "openingPrice": 341.99,
+    "marketStatus": "POST_MID_GT"
+   }
+  }
+ },
+ "night_nasdaq_answered": 2263,
+ "night_nasdaq_failed": 0,
+ "night_nasdaq_trades": 1092,
+ "night_observed": 2264,
+ "night_obs": 36161,
+ "night_nasdaq_unread": [],
+ "extvol_tries": {
+  "2026-12-14": 1,
+  "2026-12-15": 1,
+  "2026-12-16": 1,
+  "2026-12-17": 3,
+  "2026-12-18": 3,
+  "2026-12-21": 3
+ },
+ "extvol_last": {
+  "for": "2026-12-21",
+  "at_et": "2026-12-21T22:03-05:00",
+  "list": 604,
+  "asked": 40,
+  "answered": 0,
+  "failed": 40,
+  "failed_tickers": [
+   "MMM",
+   "AOS",
+   "ABT",
+   "ABBV",
+   "ACN",
+   "ADBE",
+   "AMD",
+   "AFL",
+   "A",
+   "APD",
+   "ABNB",
+   "AKAM",
+   "ALB",
+   "ARE",
+   "ALGN",
+   "ALLE",
+   "LNT",
+   "ALL",
+   "GOOGL",
+   "GOOG"
+  ],
+  "stopped": "refused",
+  "with_pre": 0,
+  "with_post": 0,
+  "seconds": 1
+ },
+ "extvol_for": "2026-12-16",
+ "daily_fix": {
+  "days": [
+   "2026-12-22"
+  ],
+  "tries": 2,
+  "last_utc": "2026-12-24T05:46:31+00:00",
+  "added": 2265,
+  "fixed_utc": "2026-12-24T05:49:37+00:00"
+ },
+ "daily_holes": [],
+ "settled_am": "2026-12-24",
+ "daily_settle": [
+  {
+   "at_utc": "2026-12-24T11:20:45+00:00",
+   "slot": "am",
+   "days": {
+    "2026-12-22": {
+     "tickers": 2273,
+     "open": 0,
+     "high": 0,
+     "low": 0,
+     "close": 0,
+     "high_up": 0,
+     "low_down": 0
+    },
+    "2026-12-23": {
+     "tickers": 2271,
+     "open": 113,
+     "high": 190,
+     "low": 212,
+     "close": 26,
+     "high_up": 190,
+     "low_down": 181
+    }
+   }
+  },
+  {
+   "at_utc": "2026-12-24T18:52:43+00:00",
+   "slot": "pm",
+   "days": {
+    "2026-12-23": {
+     "tickers": 2272,
+     "open": 0,
+     "high": 0,
+     "low": 0,
+     "close": 0,
+     "high_up": 0,
+     "low_down": 0
+    },
+    "2026-12-24": {
+     "tickers": 2271,
+     "open": 110,
+     "high": 4,
+     "low": 7,
+     "close": 1067,
+     "high_up": 0,
+     "low_down": 0
+    }
+   },
+   "widened": 6
+  }
+ ],
+ "premarket_last": {
+  "at": "2026-12-24T09:21-05:00",
+  "rows": 1061,
+  "period": "1d",
+  "source": "quotes",
+  "batches": 39,
+  "empty": 0,
+  "with_today": 0,
+  "newest_bar": "2026-12-23 19:55:00",
+  "quotes": {
+   "answered": 2276,
+   "with_trade_today": 1061,
+   "states": {
+    "PRE": 2276
+   }
+  }
+ },
+ "premarket_source": "quotes",
+ "intraday_source": "bars",
+ "intraday_widened": 131,
+ "daily_widened": 17,
+ "settled_pm": "2026-12-24"
+}
