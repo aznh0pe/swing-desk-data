@@ -50,18 +50,18 @@ def test_the_passes_before_the_close_are_timed_for_the_two_scans():
     assert not kw.closing(at_(full, 14, 59)) and kw.closing(at_(full, 15, 0)) and kw.closing(at_(full, 15, 59)) and not kw.closing(at_(full, 16, 0))
     assert not kw.closing(at_(half, 11, 59)) and kw.closing(at_(half, 12, 0)) and not kw.closing(at_(half, 13, 0)) and not kw.closing(at_(half, 15, 30))
     assert not kw.closing(at_(sat, 15, 30)) and kw.closing_sleep(at_(sat, 15, 30)) is None and kw.closing_sleep(at_(full, 14, 30)) is None
-    # a full day: after the 3:01 pass of the 10-minute rhythm, passes start at 3:17, 3:27, 3:35, 3:43 and 3:53 PM ET
-    assert kw.closing_marks(full) == (43, 33, 25, 17, 7) and kw.closing_marks(half) == (48, 38, 29, 21, 9)
+    # a full day: after the 3:01 pass of the 10-minute rhythm, passes start at 3:17, 3:28, 3:39 and 3:53 PM ET
+    assert kw.closing_marks(full) == (43, 32, 21, 7) and kw.closing_marks(half) == (48, 38, 29, 21, 9)
     assert kw.closing_sleep(at_(full, 15, 6, 30)) == 630           # the 3:01 pass just ended: the next starts at 3:17
     assert kw.closing_sleep(at_(full, 15, 12, 30)) == 270          # ... then 3:17
-    assert kw.closing_sleep(at_(full, 15, 48, 40)) == 260          # the 3:43 pass ended: 3:53
+    assert kw.closing_sleep(at_(full, 15, 48, 40)) == 260          # the 3:39 pass ended: 3:53
     assert kw.closing_sleep(at_(full, 15, 58, 30)) == 150          # past the last one: a minute after the close
-    assert kw.closing_sleep(at_(full, 15, 16, 58)) == 600 + 2      # two seconds before a mark is too late for it
+    assert kw.closing_sleep(at_(full, 15, 16, 58)) == 660 + 2      # two seconds before a mark is too late for it
     # a half day: 12:01, then 12:12, 12:22, 12:31, 12:39 and 12:51 PM ET
     assert kw.closing_sleep(at_(half, 12, 7, 0)) == 300 and kw.closing_sleep(at_(half, 12, 36, 40)) == 140
     # what the two scans read. Measured Dec 7 to 24, 2026 (27 runs): a full day's pre-close scan starts 32.8 to 33.7
-    # minutes before the close and its late check 6.3 to 7.1; a half day's 38.3 and 11.3. A pass is published up to
-    # 6 minutes after it starts (3.5 to 5.7 measured). Each scan may start a minute early or a minute and a half late.
+    # minutes before the close and its late check about 14 since Dec 29 (moved to 12:43 PM PT); a half day's 38.3 and 11.3. A pass is published up to
+    # 3 minutes after it starts (1.5 measured on Dec 29, 3.5 to 5.7 before the pass was shortened). Each scan may start a minute early or a minute and a half late.
     for day, close_h, kind in ((full, 16, "full"), (half, 13, "half")):
         close = at_(day, close_h, 0)
         starts = [close - dt.timedelta(minutes=m) for m in kw.closing_marks(day)]
@@ -69,9 +69,9 @@ def test_the_passes_before_the_close_are_timed_for_the_two_scans():
         for typical in kw.SCAN_STARTS[kind]:
             for shift in (1.0, 0.0, -1.5):
                 scan = close - dt.timedelta(minutes=typical + shift)
-                read = max(s for s in starts if s + dt.timedelta(minutes=6) <= scan)   # the newest pass surely published
+                read = max(s for s in starts if s + dt.timedelta(minutes=3) <= scan)   # the newest pass surely published
                 age = (scan - read).total_seconds() / 60
-                margin = (scan - (read + dt.timedelta(minutes=6))).total_seconds() / 60
+                margin = (scan - (read + dt.timedelta(minutes=3))).total_seconds() / 60
                 assert age <= 11.6 and margin >= 2.4, (day, typical, shift, age, margin)
                 if shift == 0.0:
                     assert age <= 10.1, (day, typical, age)
